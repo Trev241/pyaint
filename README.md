@@ -254,14 +254,6 @@ produces a single `dist/pyaint.exe` that bundles Python and all dependencies.
 Setup, test, build and release details live in
 [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
-## Intended use
-
-Pyaint is for drawing your own images in applications you control: art,
-accessibility, offline demos, and testing. It is **not** a tool for deceiving
-people or defeating anti-cheat systems, and contributions that hide automation
-(input spoofing, anti-detection "humanization") are out of scope. You are
-responsible for complying with the terms of service of any app you use it with.
-
 ## License
 
 GNU General Public License v3.0 or later — see [`LICENSE.md`](LICENSE.md).
