@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from pyaint.bot import Bot
+from pyaint.i18n import tr
 from pyaint.palette import METRIC_CIEDE2000, METRIC_RGB
 from pyaint.ui import theme
 from pyaint.ui.paper import PaperSurface
@@ -92,21 +93,21 @@ class InspectorMixin:
         self._build_sidebar_head(layout)
 
         drawing = CollapsibleSection(
-            "Drawing",
-            hint="How slowly and how finely Pyaint paints.",
+            tr("Drawing"),
+            hint=tr("How slowly and how finely Pyaint paints."),
         )
         self._drawing_section = drawing
 
         # Kept in this order: index matches ``Bot.settings`` (delay, step, jump).
-        delay = DualReadoutSlider("Time per stroke", "time_per_stroke", 0.0, 1.0, 0.1, 0.01)
-        delay.setToolTip("How long each run takes (higher = slower, smoother).")
-        detail = DualReadoutSlider("Detail", "detail", 1, 50, 12, 1)
+        delay = DualReadoutSlider(tr("Time per stroke"), "time_per_stroke", 0.0, 1.0, 0.1, 0.01)
+        delay.setToolTip(tr("How long each run takes (higher = slower, smoother)."))
+        detail = DualReadoutSlider(tr("Detail"), "detail", 1, 50, 12, 1)
         detail.setToolTip(
-            "Pixel step between sampled points. Lower = finer detail, more strokes."
+            tr("Pixel step between sampled points. Lower = finer detail, more strokes.")
         )
-        jump = DualReadoutSlider("Pause after big moves", "pause_after_big_moves", 0.0, 2.0, 0.5, 0.05)
+        jump = DualReadoutSlider(tr("Pause after big moves"), "pause_after_big_moves", 0.0, 2.0, 0.5, 0.05)
         jump.setToolTip(
-            "Pause inserted when the cursor jumps a long way between runs."
+            tr("Pause inserted when the cursor jumps a long way between runs.")
         )
         self._setters = [delay, detail, jump]
         for index, field in enumerate(self._setters):
@@ -118,39 +119,39 @@ class InspectorMixin:
 
         # Outline pacing: the prototype's continuous-stroke knobs, surfaced
         # only while Outline is selected.
-        self._stroke_speed = DualReadoutSlider("Stroke speed", "drawing_speed", 200, 5000, 1500, 50)
+        self._stroke_speed = DualReadoutSlider(tr("Stroke speed"), "drawing_speed", 200, 5000, 1500, 50)
         self._stroke_speed.setToolTip(
-            "How fast the cursor travels while tracing an outline (higher = faster)."
+            tr("How fast the cursor travels while tracing an outline (higher = faster).")
         )
-        self._event_interval = DualReadoutSlider("Event interval", "event_interval", 2, 50, 17, 1)
+        self._event_interval = DualReadoutSlider(tr("Event interval"), "event_interval", 2, 50, 17, 1)
         self._event_interval.setToolTip(
-            "Time between cursor move events. Lower = smoother, but a heavier "
-            "input load on the target."
+            tr("Time between cursor move events. Lower = smoother, but a heavier "
+               "input load on the target.")
         )
-        self._travel_delay = DualReadoutSlider("Pause between strokes", "pause_between_strokes", 0.0, 1.0, 0.05, 0.01)
+        self._travel_delay = DualReadoutSlider(tr("Pause between strokes"), "pause_between_strokes", 0.0, 1.0, 0.05, 0.01)
         self._travel_delay.setToolTip(
-            "Pause inserted when moving between separate outline strokes."
+            tr("Pause inserted when moving between separate outline strokes.")
         )
         # Label-map cleaner thresholds, exposed so more aggressive values can be
         # trialled against fragmentation.
-        self._outline_smoothing = DualReadoutSlider("Smoothing", "smoothing", 0, 5, 2, 1)
+        self._outline_smoothing = DualReadoutSlider(tr("Smoothing"), "smoothing", 0, 5, 2, 1)
         self._outline_smoothing.setToolTip(
-            "Outline only: edge-preserving bilateral smoothing before tracing. "
-            "Higher values remove more anti-aliasing specks but round fine detail."
+            tr("Outline only: edge-preserving bilateral smoothing before tracing. "
+               "Higher values remove more anti-aliasing specks but round fine detail.")
         )
-        self._outline_join_distance = DualReadoutSlider("Join distance", "join_distance", 0.0, 20.0, 6.0, 0.5
+        self._outline_join_distance = DualReadoutSlider(tr("Join distance"), "join_distance", 0.0, 20.0, 6.0, 0.5
         )
         self._outline_join_distance.setToolTip(
-            "Outline only: chain open stroke endpoints within this many pixels "
-            "into one longer stroke. Raise it to remove fragmentation."
+            tr("Outline only: chain open stroke endpoints within this many pixels "
+               "into one longer stroke. Raise it to remove fragmentation.")
         )
-        self._outline_step_threshold = DualReadoutSlider("Shading cleanup", "skip_soft_shading", 0.0, 30.0, 10.0, 1.0
+        self._outline_step_threshold = DualReadoutSlider(tr("Shading cleanup"), "skip_soft_shading", 0.0, 30.0, 10.0, 1.0
         )
         self._outline_step_threshold.setToolTip(
-            "Outline only: merge touching regions whose mean colours are within "
-            "this Lab distance, so soft shading and gradients are not traced. "
-            "Raise it for cleaner lines, lower it for more detail; 0 keeps "
-            "every region boundary."
+            tr("Outline only: merge touching regions whose mean colours are within "
+               "this Lab distance, so soft shading and gradients are not traced. "
+               "Raise it for cleaner lines, lower it for more detail; 0 keeps "
+               "every region boundary.")
         )
         for field in (
             self._stroke_speed,
@@ -170,98 +171,88 @@ class InspectorMixin:
             QComboBox.AdjustToMinimumContentsLengthWithIcon
         )
         self._sketch_source.setMinimumContentsLength(8)
-        self._sketch_source.addItem("Edge drawing", Bot.EDGE_EDGEDRAWING)
-        self._sketch_source.addItem("Canny", Bot.EDGE_CANNY)
+        self._sketch_source.addItem(tr("Edge drawing"), Bot.EDGE_EDGEDRAWING)
+        self._sketch_source.addItem(tr("Canny"), Bot.EDGE_CANNY)
         self._sketch_source.setToolTip(
-            "Which edge detector finds the lines. 'Edge drawing' returns long "
-            "connected strokes; 'Canny' is the lighter classic."
+            tr("Which edge detector finds the lines. 'Edge drawing' returns long "
+               "connected strokes; 'Canny' is the lighter classic.")
         )
         self._sketch_hue_merge = CheckBoxField(
-            "Merge by colour",
-            "Drop strokes whose two sides share a hue, so soft shading is not "
-            "traced while real colour boundaries stay.",
+            tr("Merge by colour"),
+            tr("Drop strokes whose two sides share a hue, so soft shading is not "
+               "traced while real colour boundaries stay."),
         )
-        self._sketch_hue_threshold = DualReadoutSlider("Colour difference", "hue_difference",
+        self._sketch_hue_threshold = DualReadoutSlider(tr("Colour difference"), "hue_difference",
             0,
             60,
             15,
             1,
-            hint=(
-                "Minimum hue difference (degrees) across a stroke to keep it. "
-                "Higher drops more shading edges."
-            ),
+            hint=tr("Minimum hue difference (degrees) across a stroke to keep it. "
+                    "Higher drops more shading edges."),
         )
-        self._sketch_smoothing = DualReadoutSlider("Smoothing", "smoothing",
+        self._sketch_smoothing = DualReadoutSlider(tr("Smoothing"), "smoothing",
             0,
             5,
             3,
             1,
-            hint=(
-                "Edge-preserving blur before detection. Higher removes "
-                "texture but rounds fine detail."
-            ),
+            hint=tr("Edge-preserving blur before detection. Higher removes "
+                    "texture but rounds fine detail."),
         )
-        self._sketch_join_distance = DualReadoutSlider("Join distance", "join_distance",
+        self._sketch_join_distance = DualReadoutSlider(tr("Join distance"), "join_distance",
             0.0,
             20.0,
             10.0,
             0.5,
-            hint=(
-                "Bridge open stroke ends within this many pixels into one "
-                "longer, continuous line."
-            ),
+            hint=tr("Bridge open stroke ends within this many pixels into one "
+                    "longer, continuous line."),
         )
-        self._sketch_min_stroke = DualReadoutSlider("Min stroke", "min_stroke",
+        self._sketch_min_stroke = DualReadoutSlider(tr("Min stroke"), "min_stroke",
             0,
             60,
             8,
             1,
-            hint="Discard open strokes shorter than this, removing specks.",
+            hint=tr("Discard open strokes shorter than this, removing specks."),
         )
-        self._sketch_epsilon = DualReadoutSlider("Simplify", "simplify",
+        self._sketch_epsilon = DualReadoutSlider(tr("Simplify"), "simplify",
             0.0,
             5.0,
             1.2,
             0.1,
-            hint=(
-                "Polygon simplification tolerance. Higher = fewer, "
-                "straighter points per stroke."
-            ),
+            hint=tr("Polygon simplification tolerance. Higher = fewer, "
+                    "straighter points per stroke."),
         )
-        self._sketch_gradient_keep = DualReadoutSlider("Keep strongest %", "skip_faint_edges",
+        self._sketch_gradient_keep = DualReadoutSlider(tr("Keep strongest %"), "skip_faint_edges",
             10,
             100,
             100,
             5,
-            hint=(
-                "Keep only the highest-gradient strokes. 100 keeps them all; "
-                "lower values prune weak edges and soft shading."
-            ),
+            hint=tr("Keep only the highest-gradient strokes. 100 keeps them all; "
+                    "lower values prune weak edges and soft shading."),
         )
         # Canny-only thresholds.
         self._canny_auto_toggle = CheckBoxField(
-            "Auto Canny thresholds",
-            "Derive the thresholds from the image's gradient (Otsu). Turn off "
-            "to set Low/High by hand.",
+            tr("Auto Canny thresholds"),
+            tr("Derive the thresholds from the image's gradient (Otsu). Turn off "
+               "to set Low/High by hand."),
         )
-        self._canny_low = DualReadoutSlider("Canny low", "canny_low",
+        self._canny_low = DualReadoutSlider(tr("Canny low"), "canny_low",
             0,
             255,
             50,
             1,
-            hint="Weaker edges below this gradient are discarded.",
+            hint=tr("Weaker edges below this gradient are discarded."),
         )
-        self._canny_high = DualReadoutSlider("Canny high", "canny_high",
+        self._canny_high = DualReadoutSlider(tr("Canny high"), "canny_high",
             0,
             255,
             150,
             1,
-            hint="Strong edges above this gradient seed the trace.",
+            hint=tr("Strong edges above this gradient seed the trace."),
         )
         self._canny_color_edges_toggle = CheckBoxField(
-            "Trace colour edges",
-            "Also detect edges on colour, so boundaries between equally bright "
-            "colours are sketched.",
+            tr("Trace colour edges"),
+            tr("Also detect edges on colour, so boundaries between equally bright "
+               "colours are sketched."),
         )
         for field in (
             self._sketch_hue_threshold,
@@ -298,9 +289,9 @@ class InspectorMixin:
         outline_layout.setContentsMargins(0, 0, 0, 0)
         outline_layout.setSpacing(4)
         self._chk_double_edges = CheckBoxField(
-            "Double-paint edges",
-            "Off keeps each shared border as one clean line; on draws every "
-            "region's full border, so shared edges look heavier.",
+            tr("Double-paint edges"),
+            tr("Off keeps each shared border as one clean line; on draws every "
+               "region's full border, so shared edges look heavier."),
         )
         self._chk_double_edges.toggled.connect(
             self._on_outline_double_edges_changed
@@ -315,10 +306,10 @@ class InspectorMixin:
         sketch_layout = QVBoxLayout(self._sketch_controls)
         sketch_layout.setContentsMargins(0, 0, 0, 0)
         sketch_layout.setSpacing(6)
-        self._sketch_advanced = CollapsibleSection("Advanced settings", nested=True)
+        self._sketch_advanced = CollapsibleSection(tr("Advanced settings"), nested=True)
         advanced_hint = QLabel(
-            "Fine-tune the chosen preset. Changing any value switches the "
-            "preset to Custom."
+            tr("Fine-tune the chosen preset. Changing any value switches the "
+               "preset to Custom.")
         )
         advanced_hint.setObjectName("FieldHint")
         advanced_hint.setWordWrap(True)
@@ -352,13 +343,13 @@ class InspectorMixin:
         drawing.add(self._continuous_controls)
 
         trigger_row = QHBoxLayout()
-        trigger_label = QLabel("Trigger distance")
+        trigger_label = QLabel(tr("Trigger distance"))
         trigger_label.setObjectName("FieldHint")
         self._jump_threshold = QSpinBox()
         self._jump_threshold.setRange(1, 200)
         self._jump_threshold.setValue(5)
         self._jump_threshold.setToolTip(
-            "Cursor jumps longer than this get the pause above"
+            tr("Cursor jumps longer than this get the pause above")
         )
         self._jump_threshold.valueChanged.connect(self._on_jump_threshold_changed)
         trigger_row.addWidget(trigger_label)
@@ -367,40 +358,40 @@ class InspectorMixin:
         drawing.add_layout(trigger_row)
         layout.insertWidget(layout.count() - 1, drawing)
 
-        diagnostics = CollapsibleSection("Diagnostics")
+        diagnostics = CollapsibleSection(tr("Diagnostics"))
         diag_note = QLabel(
-            "Calibration aids. For normal use, just press Start drawing."
+            tr("Calibration aids. For normal use, just press Start drawing.")
         )
         diag_note.setObjectName("FieldHint")
         diag_note.setWordWrap(True)
         diagnostics.add(diag_note)
         self._btn_precompute = self._tool_button(
-            "Save the plan for next time",
+            tr("Save the plan for next time"),
             "download",
             self._on_precompute,
-            "Save the stroke map so repeat runs skip processing (drawing time is unchanged)",
+            tr("Save the stroke map so repeat runs skip processing (drawing time is unchanged)"),
         )
         self._btn_test = self._tool_button(
-            "Try 20 strokes", "zap", self._on_test_draw, "Draw the first 20 strokes"
+            tr("Try 20 strokes"), "zap", self._on_test_draw, tr("Draw the first 20 strokes")
         )
         self._btn_simple = self._tool_button(
-            "Check brush size",
+            tr("Check brush size"),
             "play",
             self._on_simple_test,
-            "Draw 5 lines to tune the brush size",
+            tr("Draw 5 lines to tune the brush size"),
         )
         for button in (self._btn_precompute, self._btn_test, self._btn_simple):
             diagnostics.add(button)
 
-        redraw = Section("Redraw region", "Draw only a rectangle you pick on screen.")
-        self._region_label = QLabel("No area selected yet.")
+        redraw = Section(tr("Redraw region"), tr("Draw only a rectangle you pick on screen."))
+        self._region_label = QLabel(tr("No area selected yet."))
         self._region_label.setObjectName("FieldHint")
         self._region_label.setWordWrap(True)
         redraw.add(self._region_label)
         row2 = QHBoxLayout()
-        pick = QPushButton("Select area")
+        pick = QPushButton(tr("Select area"))
         pick.clicked.connect(self.pick_region)
-        draw = QPushButton("Draw area")
+        draw = QPushButton(tr("Draw area"))
         draw.clicked.connect(self._on_draw_region)
         row2.addWidget(pick)
         row2.addWidget(draw)
@@ -408,29 +399,29 @@ class InspectorMixin:
         layout.insertWidget(layout.count() - 1, diagnostics)
         layout.insertWidget(layout.count() - 1, redraw)
 
-        advanced = CollapsibleSection("Advanced")
+        advanced = CollapsibleSection(tr("Advanced"))
         self._build_advanced_into(advanced)
         layout.insertWidget(layout.count() - 1, advanced)
 
         # The global material is demoted below the mode work.
         env = Section(
-            "Environment",
-            "Where Pyaint finds the canvas and palette. Switch targets above.",
+            tr("Environment"),
+            tr("Where Pyaint finds the canvas and palette. Switch targets above."),
         )
-        self._detection_label = QLabel("Pyaint doesn't know where your canvas is yet.")
+        self._detection_label = QLabel(tr("Pyaint doesn't know where your canvas is yet."))
         self._detection_label.setObjectName("FieldHint")
         self._detection_label.setWordWrap(True)
         env.add(self._detection_label)
         # Target-specific: some desktop palettes need a double-click to select.
-        self._chk_mspaint = CheckBox("MS Paint double-click")
+        self._chk_mspaint = CheckBox(tr("MS Paint double-click"))
         self._chk_mspaint.setToolTip(
-            "Some palettes need a double-click to select a colour."
+            tr("Some palettes need a double-click to select a colour.")
         )
         self._chk_mspaint.toggled.connect(self._on_mspaint_toggled)
         env.add(self._chk_mspaint)
         needs = QLabel(
-            "Finding the canvas needs a blank canvas and the target app visible "
-            "on the primary monitor."
+            tr("Finding the canvas needs a blank canvas and the target app visible "
+               "on the primary monitor.")
         )
         needs.setObjectName("FieldHint")
         needs.setWordWrap(True)
@@ -440,7 +431,7 @@ class InspectorMixin:
         # Appearance is a common preference, so it sits at the top level, not
         # buried inside Advanced.
         appearance = Section(
-            "Appearance", "Follow the system theme or choose one explicitly."
+            tr("Appearance"), tr("Follow the system theme or choose one explicitly.")
         )
         self._theme_combo = QComboBox()
         self._theme_combo.setSizeAdjustPolicy(
@@ -448,14 +439,14 @@ class InspectorMixin:
         )
         self._theme_combo.setMinimumContentsLength(8)
         for mode in theme.THEME_MODES:
-            self._theme_combo.addItem(theme.THEME_LABELS[mode], mode)
+            self._theme_combo.addItem(theme.theme_label(mode), mode)
         self._theme_combo.currentIndexChanged.connect(self._on_theme_changed)
         appearance.add(self._theme_combo)
         layout.insertWidget(layout.count() - 1, appearance)
 
         # A destructive global action on its own, at the very bottom.
-        reset_section = Section("Reset")
-        reset = QPushButton("Reset all settings")
+        reset_section = Section(tr("Reset"))
+        reset = QPushButton(tr("Reset all settings"))
         reset.setObjectName("Danger")
         reset.clicked.connect(self._on_reset_config)
         reset_section.add(reset)
@@ -473,26 +464,26 @@ class InspectorMixin:
                 widget.installEventFilter(guard)
 
     def _build_advanced_into(self, container) -> None:
-        matching = Section("Matching", nested=True)
+        matching = Section(tr("Matching"), nested=True)
         metric_row = QHBoxLayout()
-        metric_label = QLabel("Colour matching")
+        metric_label = QLabel(tr("Colour matching"))
         metric_label.setObjectName("FieldHint")
         self._metric_combo = QComboBox()
         self._metric_combo.setSizeAdjustPolicy(
             QComboBox.AdjustToMinimumContentsLengthWithIcon
         )
         self._metric_combo.setMinimumContentsLength(8)
-        self._metric_combo.addItem("Perceptual (CIEDE2000)", METRIC_CIEDE2000)
-        self._metric_combo.addItem("Legacy (squared RGB)", METRIC_RGB)
+        self._metric_combo.addItem(tr("Perceptual (CIEDE2000)"), METRIC_CIEDE2000)
+        self._metric_combo.addItem(tr("Legacy (squared RGB)"), METRIC_RGB)
         self._metric_combo.setItemData(
             0,
-            "Matches colours by perceived difference in CIELAB; picks the "
-            "visually closest swatch (default).",
+            tr("Matches colours by perceived difference in CIELAB; picks the "
+               "visually closest swatch (default)."),
             Qt.ToolTipRole,
         )
         self._metric_combo.setItemData(
             1,
-            "Original squared-distance RGB matching; kept for comparison.",
+            tr("Original squared-distance RGB matching; kept for comparison."),
             Qt.ToolTipRole,
         )
         self._metric_combo.currentIndexChanged.connect(self._on_metric_changed)
@@ -502,9 +493,9 @@ class InspectorMixin:
         matching.add_layout(metric_row)
         container.add(matching)
 
-        keys = Section("Input", nested=True)
+        keys = Section(tr("Input"), nested=True)
         key_row = QHBoxLayout()
-        key_label = QLabel("Pause key")
+        key_label = QLabel(tr("Pause key"))
         key_label.setObjectName("FieldLabel")
         self._pause_edit = QLineEdit()
         self._pause_edit.setMaxLength(1)

@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from pyaint.i18n import tr
 from pyaint.log import log
 from pyaint.palette import Palette
 from pyaint.ui.capture import pick_points
@@ -57,7 +58,7 @@ _DELAY_TOOLS = {"Color Button", "Color Button Okay"}
 class SetupDialog(QDialog):
     def __init__(self, parent, bot, profile, required_tools=()):
         super().__init__(parent)
-        self.setWindowTitle("Pyaint — Setup")
+        self.setWindowTitle(tr("Pyaint — Setup"))
         self.resize(920, 600)
         self.bot = bot
         self.profile = profile
@@ -99,13 +100,15 @@ class SetupDialog(QDialog):
 
         action_row = QHBoxLayout()
         action_row.setContentsMargins(0, 0, 0, 0)
-        self._teach_btn = QPushButton("Pick…")
-        self._teach_btn.setToolTip("Drag a box on the target app to capture this region")
+        self._teach_btn = QPushButton(tr("Pick…"))
+        self._teach_btn.setToolTip(
+            tr("Drag a box on the target app to capture this region")
+        )
         self._teach_btn.clicked.connect(self._teach)
         action_row.addWidget(self._teach_btn)
-        self._clear_btn = QPushButton("Clear")
+        self._clear_btn = QPushButton(tr("Clear"))
         self._clear_btn.setObjectName("Danger")
-        self._clear_btn.setToolTip("Forget this tool's taught position")
+        self._clear_btn.setToolTip(tr("Forget this tool's taught position"))
         self._clear_btn.clicked.connect(self._clear_current)
         action_row.addWidget(self._clear_btn)
         action_row.addStretch(1)
@@ -115,12 +118,12 @@ class SetupDialog(QDialog):
         self._palette_box = QWidget()
         palette_layout = QHBoxLayout(self._palette_box)
         palette_layout.setContentsMargins(0, 0, 0, 0)
-        palette_layout.addWidget(QLabel("Rows"))
+        palette_layout.addWidget(QLabel(tr("Rows")))
         self._rows = QSpinBox()
         self._rows.setRange(1, 50)
         self._rows.setValue(int(self.profile["Palette"].get("rows", 6) or 6))
         palette_layout.addWidget(self._rows)
-        palette_layout.addWidget(QLabel("Columns"))
+        palette_layout.addWidget(QLabel(tr("Columns")))
         self._cols = QSpinBox()
         self._cols.setRange(1, 50)
         self._cols.setValue(int(self.profile["Palette"].get("cols", 8) or 8))
@@ -137,7 +140,7 @@ class SetupDialog(QDialog):
         self._rows.valueChanged.connect(self._schedule_resample)
         self._cols.valueChanged.connect(self._schedule_resample)
 
-        self._preview_label = QLabel("Preview")
+        self._preview_label = QLabel(tr("Preview"))
         self._preview_label.setObjectName("FieldLabel")
         self._preview_label.setVisible(False)
         right_layout.addWidget(self._preview_label)
@@ -158,15 +161,15 @@ class SetupDialog(QDialog):
         self._enable_box = QWidget()
         enable_layout = QVBoxLayout(self._enable_box)
         enable_layout.setContentsMargins(0, 0, 0, 0)
-        self._enable = CheckBox("Enable this tool")
+        self._enable = CheckBox(tr("Enable this tool"))
         self._enable.toggled.connect(self._on_enable_toggled)
         enable_layout.addWidget(self._enable)
 
         modifier_row = QHBoxLayout()
-        modifier_row.addWidget(QLabel("Modifiers:"))
+        modifier_row.addWidget(QLabel(tr("Modifiers:")))
         self._modifiers = {}
         for key in ("ctrl", "alt", "shift"):
-            box = CheckBox(key.capitalize())
+            box = CheckBox(tr(key.capitalize()))
             box.toggled.connect(self._on_modifiers_toggled)
             self._modifiers[key] = box
             modifier_row.addWidget(box)
@@ -174,7 +177,7 @@ class SetupDialog(QDialog):
         enable_layout.addLayout(modifier_row)
 
         delay_row = QHBoxLayout()
-        delay_row.addWidget(QLabel("Delay (ms)"))
+        delay_row.addWidget(QLabel(tr("Delay (ms)")))
         self._delay = QSpinBox()
         self._delay.setRange(0, 5000)
         self._delay.setSingleStep(50)
@@ -189,9 +192,9 @@ class SetupDialog(QDialog):
 
         buttons = QHBoxLayout()
         buttons.addStretch(1)
-        cancel = QPushButton("Cancel")
+        cancel = QPushButton(tr("Cancel"))
         cancel.clicked.connect(self.reject)
-        save = QPushButton("Save")
+        save = QPushButton(tr("Save"))
         save.setObjectName("Primary")
         save.clicked.connect(self._save)
         buttons.addWidget(cancel)
@@ -211,7 +214,9 @@ class SetupDialog(QDialog):
         for row, name in enumerate(self._tools):
             entry = self.profile.get(name, {})
             mark = "✓" if entry.get("status") else "○"
-            self._list.item(row).setText(f"  {mark}   {_FRIENDLY[name]}")
+            self._list.item(row).setText(
+                tr("  {mark}   {name}", mark=mark, name=tr(_FRIENDLY[name]))
+            )
         self._list.blockSignals(False)
         if current in self._tools:
             self._list.setCurrentRow(self._tools.index(current))
@@ -223,10 +228,10 @@ class SetupDialog(QDialog):
         name = self._tools[row]
         self._current = name
         entry = self.profile.get(name, {})
-        self._name_label.setText(_FRIENDLY[name])
-        self._desc_label.setText(_DESCRIPTIONS.get(name, ""))
-        status = "Configured" if entry.get("status") else "Not set"
-        self._status_label.setText(f"Status: {status}")
+        self._name_label.setText(tr(_FRIENDLY[name]))
+        self._desc_label.setText(tr(_DESCRIPTIONS.get(name, "")))
+        status = tr("Configured") if entry.get("status") else tr("Not set")
+        self._status_label.setText(tr("Status: {status}", status=status))
         is_palette = name == "Palette"
         is_box = name in _BOX_TOOLS
         self._palette_box.setVisible(is_palette)
@@ -254,14 +259,16 @@ class SetupDialog(QDialog):
         """
         is_palette = name == "Palette"
         self._preview_label.setText(
-            "Palette preview" if is_palette else "Canvas preview"
+            tr("Palette preview") if is_palette else tr("Canvas preview")
         )
 
         pixmap = load_preview_pixmap(entry.get("preview"))
         if pixmap is not None:
             self._palette_preview.set_pixmap(pixmap)
         else:
-            self._palette_preview.set_placeholder("No preview yet — click Pick…")
+            self._palette_preview.set_placeholder(
+                tr("No preview yet — click Pick…")
+            )
 
         if is_palette:
             coords = entry.get("color_coords") or {}
@@ -269,42 +276,63 @@ class SetupDialog(QDialog):
             cols = entry.get("cols")
             if entry.get("status") and coords:
                 grid = f" ({rows} × {cols})" if rows and cols else ""
-                feedback = f"✓ {len(coords)} colours sampled{grid}."
+                feedback = tr(
+                    "✓ {count} colours sampled{grid}.",
+                    count=len(coords),
+                    grid=grid,
+                )
             elif entry.get("status"):
-                feedback = (
+                feedback = tr(
                     "Configured, but no colour preview is saved. Pick it again "
                     "to check the swatches."
                 )
             elif pixmap is not None:
-                feedback = "Detected region shown — click Pick… to sample and confirm."
+                feedback = tr(
+                    "Detected region shown — click Pick… to sample and confirm."
+                )
             else:
-                feedback = "Not set yet."
+                feedback = tr("Not set yet.")
         else:
             box = entry.get("box")
             if entry.get("status") and box and len(box) == 4:
                 width = abs(int(box[2]) - int(box[0]))
                 height = abs(int(box[3]) - int(box[1]))
-                feedback = f"✓ Canvas region captured ({width} × {height} px)."
+                feedback = tr(
+                    "✓ Canvas region captured ({width} × {height} px).",
+                    width=width,
+                    height=height,
+                )
             elif pixmap is not None:
-                feedback = "Detected region shown — click Pick… to confirm."
+                feedback = tr("Detected region shown — click Pick… to confirm.")
             else:
-                feedback = "Not set yet."
+                feedback = tr("Not set yet.")
         self._palette_feedback.setText(feedback)
 
     def _teach(self) -> None:
         name = self._current
         if name is None:
             return
-        friendly = _FRIENDLY[name]
+        friendly = tr(_FRIENDLY[name])
         if name in _BOX_TOOLS:
-            result = pick_points(self, 2, f"Drag a box around the {friendly} in the target app.")
+            result = pick_points(
+                self,
+                2,
+                tr(
+                    "Drag a box around the {tool} in the target app.",
+                    tool=friendly,
+                ),
+            )
             if not result:
                 return
             (x1, y1), (x2, y2) = result.points
             box = [min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2)]
             self._apply_box(name, box, image=result.image)
         else:
-            result = pick_points(self, 1, f"Click the {friendly} in the target app.")
+            result = pick_points(
+                self,
+                1,
+                tr("Click the {tool} in the target app.", tool=friendly),
+            )
             if not result:
                 return
             x, y = result.points[0]
@@ -339,8 +367,12 @@ class SetupDialog(QDialog):
             self.activateWindow()
             QMessageBox.warning(
                 self,
-                "Setup",
-                f"Could not apply the {_FRIENDLY.get(name, name)} setting: {exc}",
+                tr("Setup"),
+                tr(
+                    "Could not apply the {tool} setting: {error}",
+                    tool=tr(_FRIENDLY.get(name, name)),
+                    error=exc,
+                ),
             )
             return
         entry["status"] = True
@@ -398,7 +430,7 @@ class SetupDialog(QDialog):
         self._show_box_preview("Palette", entry)
         if len(positions) <= 1:
             self._palette_feedback.setText(
-                "Only one distinct colour sampled — check the rows and columns."
+                tr("Only one distinct colour sampled — check the rows and columns.")
             )
         return True
 
@@ -414,9 +446,11 @@ class SetupDialog(QDialog):
             self.activateWindow()
             QMessageBox.warning(
                 self,
-                "Palette",
-                "Could not capture the screen while teaching, so the palette "
-                "cannot be sampled. Close other windows and try again.",
+                tr("Palette"),
+                tr(
+                    "Could not capture the screen while teaching, so the palette "
+                    "cannot be sampled. Close other windows and try again."
+                ),
             )
             return False
         if box[2] - box[0] < 2 or box[3] - box[1] < 2:
@@ -425,10 +459,12 @@ class SetupDialog(QDialog):
             self.activateWindow()
             QMessageBox.warning(
                 self,
-                "Palette",
-                "The two corners are on top of each other, so there is no "
-                "palette to sample. Pick the top-left and bottom-right corners "
-                "of the swatch grid.",
+                tr("Palette"),
+                tr(
+                    "The two corners are on top of each other, so there is no "
+                    "palette to sample. Pick the top-left and bottom-right corners "
+                    "of the swatch grid."
+                ),
             )
             return False
         entry["rows"] = int(self._rows.value())
@@ -450,9 +486,11 @@ class SetupDialog(QDialog):
             return
         answer = QMessageBox.question(
             self,
-            "Clear setting",
-            f"Forget the learned {_FRIENDLY[name]} position? You can pick it "
-            "again at any time.",
+            tr("Clear setting"),
+            tr(
+                "Forget the learned {tool} position? You can pick it again at any time.",
+                tool=tr(_FRIENDLY[name]),
+            ),
         )
         if answer != QMessageBox.StandardButton.Yes:
             return

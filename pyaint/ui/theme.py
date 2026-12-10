@@ -11,6 +11,8 @@ from __future__ import annotations
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 
+from pyaint.i18n import tr
+
 # Soft dark: panes sit *above* the desk (never darker), ink is off pure-white.
 DARK = {
     "bg": "#211E1B",
@@ -75,7 +77,15 @@ LIGHT = {
 }
 
 THEME_MODES = ("auto", "dark", "light")
-THEME_LABELS = {"auto": "Auto (follow system)", "dark": "Dark", "light": "Light"}
+
+
+def theme_label(mode: str) -> str:
+    """Display name for a theme mode (``Dark``/``Light`` are band words too)."""
+    if mode == "dark":
+        return tr("Dark theme")
+    if mode == "light":
+        return tr("Light theme")
+    return tr("Auto (follow system)")
 
 # One shape scale and one type scale, so nothing drifts between surfaces again.
 RADIUS_CARD = 8

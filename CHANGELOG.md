@@ -16,6 +16,13 @@ and this project uses calendar versioning with a
   tool and confirms with Enter.
 - Changing the palette grid size in Setup now re-samples and refreshes the
   preview immediately.
+- A language picker next to the target selector switches the interface between
+  English, Portuguese and Russian, and offers to restart so it applies at once.
+- Every interface string now comes from the translation catalogue, so the whole
+  window changes language after the restart.
+- Double-clicking `main.py` on Windows re-launches the app without a console
+  window, and keeps the console when started from a terminal.
+- The Windows build no longer opens a console window behind the app.
 
 ## [2026.1.1] - 2026-10-18
 

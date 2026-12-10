@@ -42,11 +42,15 @@ def isolated_config(tmp_path, monkeypatch):
     test that clears the profile would otherwise overwrite the developer's real
     config (and delete the real cache) on close.
     """
-    from pyaint import paths
+    from pyaint import i18n, paths
     from pyaint.ui import main_window as main_window_module
 
     monkeypatch.setattr(paths, "PROJECT_ROOT", str(tmp_path))
     monkeypatch.setattr(paths, "CONFIG_PATH", str(tmp_path / "config.json"))
+    # Keep the UI in English whatever the machine's locale is: the suite asserts
+    # English strings, and the language tests opt in to pt/ru explicitly.
+    monkeypatch.setattr(i18n, "system_language", lambda: "en")
+    i18n.set_language("en")
     # Keep the old "first run is empty" semantics for every test that does not
     # opt in to the bundled sample explicitly.
     monkeypatch.setattr(main_window_module, "DEFAULT_SAMPLE", "")
@@ -2071,3 +2075,145 @@ def test_setup_panel_stays_shut_after_the_user_closes_it(app, tmp_path, monkeypa
         assert window._setup_touched is True
     finally:
         window.close()
+
+
+# ---------------------------------------------------------------------------
+# Language selector
+# ---------------------------------------------------------------------------
+
+
+def _write_language_config(tmp_path, code):
+    (tmp_path / "config.json").write_text(
+        json.dumps({"language": code}), encoding="utf-8"
+    )
+
+
+def test_language_combo_lists_the_three_languages_in_the_top_bar(app, tmp_path):
+    from pyaint import i18n
+
+    _write_language_config(tmp_path, "en")
+    window = MainWindow(Bot())
+    try:
+        items = [
+            (window._lang_combo.itemData(i), window._lang_combo.itemText(i))
+            for i in range(window._lang_combo.count())
+        ]
+        assert items == [("en", "English"), ("pt", "Português"), ("ru", "Русский")]
+        assert window._lang_combo.currentData() == "en"
+        assert window._topbar.isAncestorOf(window._lang_combo)
+        assert window._lang_combo.currentData() == i18n.current_language()
+    finally:
+        window.close()
+
+
+def test_language_combo_reflects_the_saved_language(app, tmp_path):
+    _write_language_config(tmp_path, "ru")
+    window = MainWindow(Bot())
+    try:
+        assert window._lang_combo.currentData() == "ru"
+    finally:
+        window.close()
+
+
+def test_language_change_saves_and_offers_a_restart(app, monkeypatch, tmp_path):
+    from PySide6.QtWidgets import QMessageBox
+
+    import pyaint.ui.main_window as mw
+
+    _write_language_config(tmp_path, "en")
+    relaunched = []
+    monkeypatch.setattr(mw, "_relaunch", lambda: relaunched.append(True))
+    monkeypatch.setattr(
+        QMessageBox,
+        "question",
+        staticmethod(lambda *a, **k: QMessageBox.StandardButton.No),
+    )
+
+    window = MainWindow(Bot())
+    try:
+        window._lang_combo.setCurrentIndex(window._lang_combo.findData("pt"))
+
+        assert window.tools["language"] == "pt"
+        saved = json.loads((tmp_path / "config.json").read_text("utf-8"))
+        assert saved["language"] == "pt"
+        assert relaunched == []
+        from pyaint import i18n
+
+        assert window._notice._text.text() == i18n.tr(
+            "Language saved. It will apply the next time Pyaint starts."
+        )
+    finally:
+        window.close()
+
+
+def test_language_change_restarts_when_confirmed(app, monkeypatch, tmp_path):
+    from PySide6.QtWidgets import QMessageBox
+
+    import pyaint.ui.main_window as mw
+
+    _write_language_config(tmp_path, "en")
+    relaunched = []
+    monkeypatch.setattr(mw, "_relaunch", lambda: relaunched.append(True))
+    monkeypatch.setattr(
+        QMessageBox,
+        "question",
+        staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes),
+    )
+
+    window = MainWindow(Bot())
+    window._lang_combo.setCurrentIndex(window._lang_combo.findData("ru"))
+
+    assert relaunched == [True]
+    saved = json.loads((tmp_path / "config.json").read_text("utf-8"))
+    assert saved["language"] == "ru"
+
+
+def test_language_change_is_refused_while_drawing(app, monkeypatch, tmp_path):
+    from PySide6.QtWidgets import QMessageBox
+
+    _write_language_config(tmp_path, "en")
+    asked = []
+    monkeypatch.setattr(
+        QMessageBox, "question", staticmethod(lambda *a, **k: asked.append(a))
+    )
+    window = MainWindow(Bot())
+    try:
+        window._busy = True
+        window._lang_combo.setCurrentIndex(window._lang_combo.findData("ru"))
+
+        assert asked == []
+        assert window._lang_combo.currentData() == "en"
+        assert window.tools["language"] == "en"
+        saved = json.loads((tmp_path / "config.json").read_text("utf-8"))
+        assert saved["language"] == "en"
+        from pyaint import i18n
+
+        assert window._notice._text.text() == i18n.tr(
+            "Finish or stop the current run before changing the language."
+        )
+    finally:
+        window.close()
+
+
+def test_resolve_language_prefers_saved_and_falls_back_to_the_system(monkeypatch):
+    from pyaint import i18n
+    import pyaint.ui.main_window as mw
+
+    monkeypatch.setattr(i18n, "system_language", lambda: "ru")
+    assert mw.resolve_language({}) == "ru"
+    assert mw.resolve_language({"language": "pt"}) == "pt"
+    assert mw.resolve_language({"language": "de"}) == "ru"
+
+
+def test_window_builds_in_another_language(app, tmp_path):
+    """The catalogue, not just the selector, must reach the widgets."""
+    from pyaint import i18n
+
+    (tmp_path / "config.json").write_text('{"language": "pt"}', encoding="utf-8")
+    window = MainWindow(Bot())
+    try:
+        assert i18n.current_language() == "pt"
+        assert window._auto_btn.text() == "Encontrar a tela"
+    finally:
+        window.close()
+        i18n.set_language("en")

@@ -23,6 +23,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from pyaint.i18n import tr
+
 
 class CountdownBanner(QFrame):
     captured = Signal()
@@ -45,8 +47,10 @@ class CountdownBanner(QFrame):
         self._title = QLabel()
         self._title.setObjectName("CountdownTitle")
         self._hint = QLabel(
-            "Make sure the canvas is blank and the app is maximized on the primary "
-            "monitor, then bring it to the front."
+            tr(
+                "Make sure the canvas is blank and the app is maximized on the primary "
+                "monitor, then bring it to the front."
+            )
         )
         self._hint.setObjectName("CountdownHint")
         self._hint.setWordWrap(True)
@@ -54,10 +58,10 @@ class CountdownBanner(QFrame):
         text.addWidget(self._hint)
         top.addLayout(text, 1)
 
-        self._capture_btn = QPushButton("Capture now")
+        self._capture_btn = QPushButton(tr("Capture now"))
         self._capture_btn.setObjectName("Primary")
         self._capture_btn.clicked.connect(self._capture_now)
-        self._cancel_btn = QPushButton("Cancel")
+        self._cancel_btn = QPushButton(tr("Cancel"))
         self._cancel_btn.clicked.connect(self._cancel)
         top.addWidget(self._capture_btn)
         top.addWidget(self._cancel_btn)
@@ -84,7 +88,9 @@ class CountdownBanner(QFrame):
         self._total = max(1, int(seconds))
         self._deadline = time.monotonic() + self._total
         self._bar.setValue(1000)
-        self._title.setText(f"Capturing the screen in {self._total}s…")
+        self._title.setText(
+            tr("Capturing the screen in {seconds}s…", seconds=self._total)
+        )
         self.show()
         self.raise_()
         self._timer.start()
@@ -101,7 +107,9 @@ class CountdownBanner(QFrame):
             return
         fraction = max(0.0, min(1.0, remaining / self._total))
         self._bar.setValue(int(round(fraction * 1000)))
-        self._title.setText(f"Capturing the screen in {math.ceil(remaining)}s…")
+        self._title.setText(
+            tr("Capturing the screen in {seconds}s…", seconds=math.ceil(remaining))
+        )
 
     def _capture_now(self) -> None:
         self._timer.stop()

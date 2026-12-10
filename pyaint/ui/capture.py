@@ -28,6 +28,8 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox
 
+from pyaint.i18n import tr
+
 INSTRUCTION = (
     "Drag to select the region.\n"
     "Enter confirms · Esc cancels · drag again to redo."
@@ -109,11 +111,21 @@ class _PickOverlay(QDialog):
     def _update(self) -> None:
         if self._count == 1:
             self._hint.setText(
-                f"{self._prompt}\n\nClicked {len(self.points)}/{self._count}"
-                " — press Esc to cancel."
+                tr(
+                    "{prompt}\n\nClicked {count}/{total} — press Esc to cancel.",
+                    prompt=self._prompt,
+                    count=len(self.points),
+                    total=self._count,
+                )
             )
         else:
-            self._hint.setText(f"{self._prompt}\n\n{INSTRUCTION}")
+            self._hint.setText(
+                tr(
+                    "{prompt}\n\nDrag to select the region.\n"
+                    "Enter confirms · Esc cancels · drag again to redo.",
+                    prompt=self._prompt,
+                )
+            )
 
     def _place_hint(self, cursor: QPoint) -> None:
         """Put the hint on the opposite half from the cursor."""
@@ -209,7 +221,7 @@ class _PickOverlay(QDialog):
                 for x, y in self._box_physical
             )
             if outside:
-                self._hint.setText(OUTSIDE_CAPTURE)
+                self._hint.setText(tr(OUTSIDE_CAPTURE))
                 self._place_hint(self._cursor)
                 return
         self.points = self._box_physical
@@ -294,8 +306,10 @@ def pick_points(
             QMessageBox.warning(
                 parent,
                 "Pyaint",
-                "That point is outside the captured screen. Pyaint captures the "
-                "primary monitor; move the target app there and try again.",
+                tr(
+                    "That point is outside the captured screen. Pyaint captures the "
+                    "primary monitor; move the target app there and try again."
+                ),
             )
             return None
     return PickResult(points, image)

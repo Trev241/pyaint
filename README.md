@@ -237,6 +237,18 @@ the taught positions, the remembered image and the caches.
 Locating the app's UI to draw your own image is allowed here, but using it to
 deceive other players is not the intended use. See [Intended use](#intended-use).
 
+**How do I change the language?**
+Pick English, Português or Русский in the selector beside **Drawing in**. Pyaint
+saves the choice and offers to restart; the interface, the setup dialog and the
+standard Qt dialogs all come back in the chosen language. The first launch uses
+the Windows language until you pick one.
+
+**Why is there no console window?**
+Double-clicking `main.py` starts Pyaint through `pythonw.exe`, so only the app
+window appears. Started from a terminal, the console stays and shows the log;
+set `PYAINT_CONSOLE=1` to keep it either way. The packaged `.exe` is built
+windowed and never opens one.
+
 ## Development
 
 ```bash

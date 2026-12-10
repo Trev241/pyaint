@@ -13,6 +13,8 @@ from __future__ import annotations
 
 from typing import Dict, Optional, Tuple
 
+from pyaint.i18n import tr
+
 #: control key -> (unit, ((upper_bound_inclusive | None, label), ...))
 CONTROL_BANDS: Dict[str, Tuple[str, Tuple[Tuple[Optional[float], str], ...]]] = {
     "detail": ("px", ((8, "Fine"), (17, "Balanced"), (None, "Coarse"))),
@@ -58,8 +60,8 @@ def describe(control: str, value: float) -> str:
     table = entry[1]
     for upper, label in table:
         if upper is None or value <= upper:
-            return label
-    return table[-1][1]
+            return tr(label)
+    return tr(table[-1][1])
 
 
 def band_index(control: str, value: float) -> int:
