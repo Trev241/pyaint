@@ -615,8 +615,19 @@ class Bot(CacheMixin):
                     return "terminated"
 
                 # Draw the line (simplified, no segmentation for test draw)
-                start_pos, end_pos = line
-                self.painter.execute_test_stroke(start_pos, end_pos)
+                if len(line) == 1:
+                    # Test draw calibrates lines; bucket points are not lines.
+                    log.info("Skipping bucket point in test draw")
+                    continue
+                if len(line) > 2:
+                    # Test draw is a quick calibration pass: a chained run at the
+                    # normal speed would hold the button for seconds per line.
+                    self.painter.execute_path(
+                        line, 6000.0, self.frame_interval
+                    )
+                else:
+                    start_pos, end_pos = line
+                    self.painter.execute_test_stroke(start_pos, end_pos)
 
         # Show time comparison for test draw
         actual_time = time.time() - self.start_time

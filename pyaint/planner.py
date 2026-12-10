@@ -109,6 +109,22 @@ OUTLINE_EPSILON = 1.2
 #: precompute cache key so an old cached plan is never replayed by a new
 #: algorithm (defaults may otherwise match).
 OUTLINE_PIPELINE_VERSION = 2
+#: Canvas-pixel budget for one chained stroke. Keeps ESC and pause responsive:
+#: at the default 1500 px/s this is about two seconds per stroke. A single run
+#: longer than this is not split, so the worst case is max(this, longest run).
+CHAIN_MAX_LENGTH = 3000
+#: Bump when the row/layer planner changes the stroke shape. Part of the
+#: precompute cache key so an old cached plan is never replayed.
+ROWS_PIPELINE_VERSION = 1
+#: Bump when the contour-fill plan changes shape (part of the cache key).
+FILL_PIPELINE_VERSION = 2
+#: Default position of the single Precision slider (0 = clean, 100 = detailed).
+FILL_PRECISION_DEFAULT = 70
+#: Canvas-pixel distance a bucket point must keep from a contour. Covers the
+#: simplification error plus a 3 px brush; thinner regions are skipped.
+FILL_SAFETY_MARGIN = 4.0
+#: Working-pixel cap for the fill plan, so a 4K canvas stays responsive.
+FILL_MAX_WORKING_PIXELS = 2_000_000
 #: Developer flag: ``PYAINT_DEBUG_LABELS=1`` writes each label-map stage, a
 #: removed-boundary overlay and a stroke view so the pipeline can be eyeballed.
 #: Path overridable with the ``_PATH`` var (stages share its stem).
@@ -433,6 +449,109 @@ def _merge_layers(cmap, table_lines, table_colors, col_freq, flags):
     return cmap
 
 
+def _chain_runs(cmap: Cmap, xo: int, yo: int, step: int) -> Cmap:
+    """Join adjacent same-colour runs into one stroke per connected block.
+
+    A connector only leaves a run on a row boundary and only where the next
+    row's run overlaps the current one, so it never crosses another colour.
+    """
+    result: Cmap = {}
+    for colour, runs in cmap.items():
+        if not runs:
+            continue
+
+        rows: Dict[int, List[list]] = {}
+        for start, end in runs:
+            row = (start[1] - yo) // step
+            rows.setdefault(row, []).append(
+                [(start[0] - xo) // step, (end[0] - xo) // step]
+            )
+        for spans in rows.values():
+            spans.sort(key=lambda span: span[0])
+
+        visited = set()
+        strokes: List[Stroke] = []
+        for start_row in sorted(rows):
+            spans = rows[start_row]
+            for index, span in enumerate(spans):
+                if (start_row, index) in visited:
+                    continue
+                visited.add((start_row, index))
+                points = [
+                    (xo + span[0] * step, yo + start_row * step),
+                    (xo + span[1] * step, yo + start_row * step),
+                ]
+                runs_in_chain = 1
+                length = (span[1] - span[0]) * step
+                tail = span[1]
+                current = span
+                row = start_row
+
+                while True:
+                    best = None
+                    for next_index, candidate in enumerate(rows.get(row + 1, ())):
+                        if (row + 1, next_index) in visited:
+                            continue
+                        if candidate[0] > current[1] or candidate[1] < current[0]:
+                            continue
+                        target = min(max(tail, candidate[0]), candidate[1])
+                        gap = abs(target - tail)
+                        if best is None or gap < best[0]:
+                            best = (gap, next_index, candidate)
+                    if best is None:
+                        break
+
+                    _, next_index, candidate = best
+                    target = min(max(tail, candidate[0]), candidate[1])
+                    added = (
+                        abs(target - tail)
+                        + 1
+                        + min(target - candidate[0], candidate[1] - target)
+                        + (candidate[1] - candidate[0])
+                    ) * step
+                    if length + added > CHAIN_MAX_LENGTH:
+                        break
+
+                    if target != tail:
+                        points.append((xo + target * step, yo + row * step))
+                    points.append((xo + target * step, yo + (row + 1) * step))
+                    if target - candidate[0] <= candidate[1] - target:
+                        points.append(
+                            (xo + candidate[0] * step, yo + (row + 1) * step)
+                        )
+                        points.append(
+                            (xo + candidate[1] * step, yo + (row + 1) * step)
+                        )
+                        tail = candidate[1]
+                    else:
+                        points.append(
+                            (xo + candidate[1] * step, yo + (row + 1) * step)
+                        )
+                        points.append(
+                            (xo + candidate[0] * step, yo + (row + 1) * step)
+                        )
+                        tail = candidate[0]
+
+                    visited.add((row + 1, next_index))
+                    runs_in_chain += 1
+                    length += added
+                    current = candidate
+                    row += 1
+
+                if runs_in_chain > 1:
+                    # Only chained strokes drop repeated points; a lone run
+                    # keeps the plain [start, end] pair every caller expects.
+                    cleaned = [points[0]]
+                    for point in points[1:]:
+                        if point != cleaned[-1]:
+                            cleaned.append(point)
+                    points = cleaned
+                strokes.append(points)
+
+        result[colour] = strokes
+    return result
+
+
 def plan_rows(
     grid: ColourGrid, xo: int, yo: int, step: int, flags: int, mode: str
 ) -> Cmap:
@@ -484,8 +603,13 @@ def plan_rows(
         y += step
 
     if mode == SLOTTED:
-        return cmap
-    return _merge_layers(cmap, table_lines, table_colors, col_freq, flags)
+        return _chain_runs(cmap, xo, yo, step)
+    return _chain_runs(
+        _merge_layers(cmap, table_lines, table_colors, col_freq, flags),
+        xo,
+        yo,
+        step,
+    )
 
 
 # ---------------------------------------------------------------------------
