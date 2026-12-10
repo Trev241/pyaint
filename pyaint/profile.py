@@ -34,6 +34,7 @@ DEFAULT_TOOLS: Dict[str, Dict[str, Any]] = {
         "cols": 8,
         "color_coords": None,
         "preview": None,
+        "raw": None,
     },
     "Canvas": {"status": False, "box": None, "preview": None},
     "New Layer": {

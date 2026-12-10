@@ -14,6 +14,8 @@ and this project uses calendar versioning with a
 ### Changed
 - The canvas and palette picker now shows the dragged region like a screenshot
   tool and confirms with Enter.
+- Changing the palette grid size in Setup now re-samples and refreshes the
+  preview immediately.
 
 ## [2026.1.1] - 2026-10-18
 

@@ -6,7 +6,7 @@ back. Click capture is handled by :mod:`pyaint.ui.capture`.
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
@@ -21,8 +21,15 @@ from PySide6.QtWidgets import (
 )
 
 from pyaint.log import log
+from pyaint.palette import Palette
 from pyaint.ui.capture import pick_points
-from pyaint.ui.previews import delete_preview, load_preview_pixmap, store_box_preview
+from pyaint.ui.previews import (
+    delete_preview,
+    load_palette_raw,
+    load_preview_pixmap,
+    save_palette_raw,
+    store_box_preview,
+)
 from pyaint.ui.widgets import CheckBox, ImagePreview, pil_to_qpixmap
 
 _FRIENDLY = {
@@ -55,6 +62,7 @@ class SetupDialog(QDialog):
         self.bot = bot
         self.profile = profile
         self._current = None
+        self._palette_crop = None
 
         self._tools = [t for t in required_tools if t in _FRIENDLY]
 
@@ -119,6 +127,15 @@ class SetupDialog(QDialog):
         palette_layout.addWidget(self._cols)
         palette_layout.addStretch(1)
         right_layout.addWidget(self._palette_box)
+
+        # Re-sample the palette shortly after the grid size settles, so the
+        # preview follows the spinboxes without a fresh Pick….
+        self._resample_timer = QTimer(self)
+        self._resample_timer.setSingleShot(True)
+        self._resample_timer.setInterval(150)
+        self._resample_timer.timeout.connect(self._resample)
+        self._rows.valueChanged.connect(self._schedule_resample)
+        self._cols.valueChanged.connect(self._schedule_resample)
 
         self._preview_label = QLabel("Preview")
         self._preview_label.setObjectName("FieldLabel")
@@ -313,7 +330,8 @@ class SetupDialog(QDialog):
                     # Sampling failed; do not leave a half-configured palette
                     # showing as ready. The warning was already shown.
                     entry["status"] = False
-                    return
+                # ``_resample`` owns the palette status.
+                return
         except Exception as exc:  # noqa: BLE001
             entry["status"] = False
             log.info(f"[Setup] applying {name} failed: {exc}")
@@ -327,17 +345,71 @@ class SetupDialog(QDialog):
             return
         entry["status"] = True
 
-    def _setup_palette(self, box, image=None) -> bool:
-        """Sample a taught palette box. Returns ``False`` if it could not run."""
-        rows = self._rows.value()
-        cols = self._cols.value()
+    def _schedule_resample(self, *_args) -> None:
+        self._resample_timer.start()
+
+    def _resample(self) -> bool:
+        """Re-sample the palette grid from the stored raw crop."""
         entry = self.profile["Palette"]
+        box = entry.get("box")
+        if not box or len(box) != 4:
+            return False
+        crop = self._palette_crop
+        if crop is None:
+            crop = load_palette_raw(entry.get("raw"))
+            if crop is None:
+                return False
+            self._palette_crop = crop
+        rows = int(self._rows.value())
+        cols = int(self._cols.value())
+        try:
+            palette = Palette(
+                box=(0, 0, crop.width, crop.height),
+                rows=rows,
+                columns=cols,
+                image=crop,
+            )
+            # The crop starts at the box origin; move the samples back there.
+            positions = {
+                colour: (x + box[0], y + box[1])
+                for colour, (x, y) in palette.colors_pos.items()
+            }
+            self.bot.init_palette(colors_pos=positions)
+        except Exception as exc:  # noqa: BLE001
+            log.info(f"[Setup] palette re-sample failed: {exc}")
+            return False
+
         entry["rows"] = rows
         entry["cols"] = cols
+        # Tuple keys are not JSON-serializable; config saving would fail forever.
+        entry["color_coords"] = {
+            str(key): list(value) for key, value in positions.items()
+        }
+        entry["status"] = len(positions) > 1
+        store_box_preview(
+            entry,
+            "Palette",
+            (0, 0, crop.width, crop.height),
+            crop,
+            self.profile.target,
+            rows,
+            cols,
+        )
+        self._show_box_preview("Palette", entry)
+        if len(positions) <= 1:
+            self._palette_feedback.setText(
+                "Only one distinct colour sampled — check the rows and columns."
+            )
+        return True
+
+    def _setup_palette(self, box, image=None) -> bool:
+        """Sample a taught palette box. Returns ``False`` if it could not run."""
+        entry = self.profile["Palette"]
         if image is None:
             # Without the screenshot from teaching time, the only fallback is a
             # fresh grab -- which shows this dialog, not the target palette. Do
             # not silently sample the wrong thing.
+            entry["status"] = False
             self.raise_()
             self.activateWindow()
             QMessageBox.warning(
@@ -348,6 +420,7 @@ class SetupDialog(QDialog):
             )
             return False
         if box[2] - box[0] < 2 or box[3] - box[1] < 2:
+            entry["status"] = False
             self.raise_()
             self.activateWindow()
             QMessageBox.warning(
@@ -358,43 +431,11 @@ class SetupDialog(QDialog):
                 "of the swatch grid.",
             )
             return False
-        try:
-            palette = self.bot.init_palette(
-                pbox=(box[0], box[1], box[2] - box[0], box[3] - box[1]),
-                prows=rows,
-                pcols=cols,
-                image=image,
-            )
-            entry["color_coords"] = {str(k): list(v) for k, v in palette.colors_pos.items()}
-            preview = store_box_preview(
-                entry, "Palette", box, image, self.profile.target, rows, cols
-            )
-            if preview is not None:
-                self._palette_preview.set_pixmap(pil_to_qpixmap(preview))
-            if len(palette.colors) <= 1:
-                # Make sure the warning is not a hidden modal if the picker
-                # left the dialog behind/ inactive.
-                self.raise_()
-                self.activateWindow()
-                QMessageBox.warning(
-                    self,
-                    "Palette",
-                    "Only one distinct colour was sampled. Make sure the target "
-                    "app was visible when you clicked the corners, and that the "
-                    "rows/columns match the palette.",
-                )
-            return True
-        except Exception as exc:  # noqa: BLE001
-            log.info(f"[Setup] palette sampling failed: {exc}")
-            self.raise_()
-            self.activateWindow()
-            QMessageBox.warning(
-                self,
-                "Palette",
-                f"Could not sample the palette: {exc}. Make sure the target app "
-                "was visible when you clicked the corners.",
-            )
-            return False
+        entry["rows"] = int(self._rows.value())
+        entry["cols"] = int(self._cols.value())
+        self._palette_crop = image.crop((box[0], box[1], box[2], box[3]))
+        entry["raw"] = save_palette_raw(image, box, self.profile.target)
+        return self._resample()
 
     # ------------------------------------------------------------------
     def _clear_current(self) -> None:
@@ -428,6 +469,9 @@ class SetupDialog(QDialog):
             entry["preview"] = None
             if name == "Palette":
                 entry["color_coords"] = None
+                delete_preview(entry.get("raw"))
+                entry["raw"] = None
+                self._palette_crop = None
                 self.bot._palette = None
             # ``bot._canvas`` derives from ``profile["Canvas"]["box"]`` above.
         else:

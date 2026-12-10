@@ -1066,6 +1066,166 @@ def test_setup_clear_tool_forgets_palette(app, tmp_path, monkeypatch):
         dialog.close()
 
 
+def test_setup_rows_change_resamples_without_repick(app, tmp_path, monkeypatch):
+    import pyaint.ui.setup_dialog as setup_module
+    from pyaint.profile import Profile
+    from pyaint.ui.capture import PickResult
+    from pyaint.ui.setup_dialog import SetupDialog
+
+    image = _teachable_palette_image()
+    profile = Profile()
+    profile["Palette"]["rows"] = 2
+    profile["Palette"]["cols"] = 4
+    dialog = SetupDialog(None, Bot(), profile, required_tools=("Palette", "Canvas"))
+    try:
+        monkeypatch.setattr(
+            setup_module,
+            "pick_points",
+            lambda parent, count, prompt: PickResult([(100, 50), (260, 130)], image),
+        )
+        dialog._teach()
+        assert len(profile["Palette"]["color_coords"]) == 8
+        # Tuple keys are not JSON-serializable; the profile must survive a save.
+        json.dumps(profile["Palette"]["color_coords"])
+
+        dialog._rows.setValue(1)
+        assert dialog._resample_timer.isActive()
+        dialog._resample_timer.stop()
+        assert dialog._resample() is True
+
+        assert profile["Palette"]["rows"] == 1
+        assert len(profile["Palette"]["color_coords"]) == 4
+        assert dialog._palette_preview._original is not None
+    finally:
+        dialog.close()
+
+
+def test_setup_rows_change_works_after_reopen(app, tmp_path, monkeypatch):
+    import pyaint.ui.setup_dialog as setup_module
+    from pyaint.profile import Profile
+    from pyaint.ui.capture import PickResult
+    from pyaint.ui.setup_dialog import SetupDialog
+
+    image = _teachable_palette_image()
+    profile = Profile()
+    profile["Palette"]["rows"] = 2
+    profile["Palette"]["cols"] = 4
+    dialog = SetupDialog(None, Bot(), profile, required_tools=("Palette", "Canvas"))
+    try:
+        monkeypatch.setattr(
+            setup_module,
+            "pick_points",
+            lambda parent, count, prompt: PickResult([(100, 50), (260, 130)], image),
+        )
+        dialog._teach()
+        assert profile["Palette"]["raw"]
+    finally:
+        dialog.close()
+
+    reopened = SetupDialog(None, Bot(), profile, required_tools=("Palette", "Canvas"))
+    try:
+        reopened._cols.setValue(2)
+        reopened._resample_timer.stop()
+        assert reopened._resample() is True
+        assert profile["Palette"]["cols"] == 2
+        # 2 rows x 2 cols over the four swatch centres: four distinct colours.
+        assert len(profile["Palette"]["color_coords"]) == 4
+    finally:
+        reopened.close()
+
+
+def test_setup_rows_change_without_a_raw_crop_does_nothing(app, tmp_path):
+    """An old config has a box but no raw crop: no crash, no preview change."""
+    from pyaint.profile import Profile
+    from pyaint.ui.setup_dialog import SetupDialog
+
+    profile = Profile()
+    profile["Palette"]["box"] = [100, 50, 260, 130]
+    profile["Palette"]["rows"] = 2
+    profile["Palette"]["cols"] = 4
+    dialog = SetupDialog(None, Bot(), profile, required_tools=("Palette", "Canvas"))
+    try:
+        dialog._rows.setValue(3)
+        dialog._resample_timer.stop()
+
+        assert dialog._resample() is False
+        assert profile["Palette"]["rows"] == 2
+        assert profile["Palette"]["color_coords"] is None
+        assert dialog._palette_preview._original is None
+    finally:
+        dialog.close()
+
+
+def test_setup_clear_deletes_the_raw_palette_crop(app, tmp_path, monkeypatch):
+    import os
+
+    import pyaint.ui.setup_dialog as setup_module
+    from pyaint import paths
+    from pyaint.profile import Profile
+    from pyaint.ui.capture import PickResult
+    from pyaint.ui.setup_dialog import SetupDialog
+
+    image = _teachable_palette_image()
+    profile = Profile()
+    profile["Palette"]["rows"] = 2
+    profile["Palette"]["cols"] = 4
+    dialog = SetupDialog(None, Bot(), profile, required_tools=("Palette", "Canvas"))
+    try:
+        monkeypatch.setattr(
+            setup_module,
+            "pick_points",
+            lambda parent, count, prompt: PickResult([(100, 50), (260, 130)], image),
+        )
+        dialog._teach()
+        raw = os.path.join(paths.PROJECT_ROOT, profile["Palette"]["raw"])
+        assert os.path.exists(raw)
+
+        dialog._clear_tool("Palette")
+
+        assert profile["Palette"]["raw"] is None
+        assert not os.path.exists(raw)
+    finally:
+        dialog.close()
+
+
+def test_setup_degenerate_grid_warns_inline_not_modal(app, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    import pyaint.ui.setup_dialog as setup_module
+    from pyaint.profile import Profile
+    from pyaint.ui.capture import PickResult
+    from pyaint.ui.setup_dialog import SetupDialog
+
+    calls = []
+    monkeypatch.setattr(
+        QMessageBox, "warning", staticmethod(lambda *a, **k: calls.append(a))
+    )
+    image = _teachable_palette_image()
+    profile = Profile()
+    profile["Palette"]["rows"] = 2
+    profile["Palette"]["cols"] = 2
+    dialog = SetupDialog(None, Bot(), profile, required_tools=("Palette", "Canvas"))
+    try:
+        # A box over the flat background samples one colour only.
+        monkeypatch.setattr(
+            setup_module,
+            "pick_points",
+            lambda parent, count, prompt: PickResult([(300, 200), (390, 290)], image),
+        )
+        dialog._teach()
+        calls.clear()
+
+        dialog._rows.setValue(3)
+        dialog._resample_timer.stop()
+        dialog._resample()
+
+        assert calls == []
+        assert "one distinct colour" in dialog._palette_feedback.text()
+        assert profile["Palette"]["status"] is False
+    finally:
+        dialog.close()
+
+
 def test_pick_rejects_points_outside_the_captured_screen(app, monkeypatch):
     """A pick on an uncaptured monitor must not become a silently bad box."""
     from PIL import Image
