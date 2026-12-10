@@ -2769,7 +2769,7 @@ class MainWindow(InspectorMixin, QMainWindow):
             return
         try:
             result = pick_points(
-                self, 2, "Click the UPPER-LEFT then LOWER-RIGHT corner of the region."
+                self, 2, "Drag a box around the region."
             )
         except Exception as exc:  # noqa: BLE001
             QMessageBox.critical(self, self.title, f"Region pick failed: {exc}")

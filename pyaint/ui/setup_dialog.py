@@ -92,7 +92,7 @@ class SetupDialog(QDialog):
         action_row = QHBoxLayout()
         action_row.setContentsMargins(0, 0, 0, 0)
         self._teach_btn = QPushButton("Pick…")
-        self._teach_btn.setToolTip("Capture this region from the target app")
+        self._teach_btn.setToolTip("Drag a box on the target app to capture this region")
         self._teach_btn.clicked.connect(self._teach)
         action_row.addWidget(self._teach_btn)
         self._clear_btn = QPushButton("Clear")
@@ -280,7 +280,7 @@ class SetupDialog(QDialog):
             return
         friendly = _FRIENDLY[name]
         if name in _BOX_TOOLS:
-            result = pick_points(self, 2, f"Click the UPPER-LEFT then LOWER-RIGHT corner of the {friendly}.")
+            result = pick_points(self, 2, f"Drag a box around the {friendly} in the target app.")
             if not result:
                 return
             (x1, y1), (x2, y2) = result.points

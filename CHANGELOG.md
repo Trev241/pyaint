@@ -11,6 +11,10 @@ and this project uses calendar versioning with a
 
 ## [Unreleased]
 
+### Changed
+- The canvas and palette picker now shows the dragged region like a screenshot
+  tool and confirms with Enter.
+
 ## [2026.1.1] - 2026-10-18
 
 ### Changed
