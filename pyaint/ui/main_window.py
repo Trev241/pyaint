@@ -41,7 +41,7 @@ from PySide6.QtCore import (
     QTranslator,
     Signal,
 )
-from PySide6.QtGui import QGuiApplication, QIcon, QPixmap
+from PySide6.QtGui import QGuiApplication, QIcon, QKeySequence, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -531,6 +531,15 @@ class MainWindow(InspectorMixin, QMainWindow):
     def eventFilter(self, obj, event) -> bool:  # noqa: N802
         """Swap the guide note to the hovered/focused control's own help."""
         kind = event.type()
+        if kind == QEvent.KeyPress and event.matches(QKeySequence.Paste):
+            # Paste an image from the clipboard. Text-only clipboards fall
+            # through so a focused field still pastes its text normally.
+            if (
+                isinstance(obj, QWidget)
+                and obj.window() is self
+                and self._paste_image()
+            ):
+                return True
         if kind in (QEvent.Enter, QEvent.FocusIn):
             if isinstance(obj, QWidget) and obj.window() is self:
                 text = self._guide_text_for(obj)
@@ -1060,7 +1069,7 @@ class MainWindow(InspectorMixin, QMainWindow):
         if canvas is None or palette is None or len(palette.colors) <= 1:
             reason = tr("Pyaint doesn't know where your canvas is yet.")
         elif not self._has_image():
-            reason = tr("No image yet — drop one here, or search above.")
+            reason = tr("No image yet — drop or paste one here, or search above.")
         else:
             reason = tr("Set up. Start drawing, or review the regions first.")
         self._setup_reason.setText(reason)
@@ -2209,7 +2218,7 @@ class MainWindow(InspectorMixin, QMainWindow):
             return
         self._imname = ""
         self._source_view.set_placeholder(
-            tr("Drag an image here, or use the field above.")
+            tr("Drag or paste an image here, or use the field above.")
         )
         self._preview.set_placeholder(tr("The planned strokes appear here."))
         self._preview_meta.setText(tr("No image"))
@@ -2556,6 +2565,32 @@ class MainWindow(InspectorMixin, QMainWindow):
             self._load_dropped_bytes(raw)
             return
         self._set_status("That drop did not contain an image.")
+
+    def _paste_image(self) -> bool:
+        """Load an image pasted from the clipboard (Ctrl+V).
+
+        A copied screenshot or browser image arrives as a ``QImage``; a copied
+        file arrives as a local URL. Both go through the same load paths as a
+        drop, so the source pane, the remembered image and the config update
+        as usual. A clipboard with only text returns ``False`` so the focused
+        field keeps its normal paste behaviour.
+        """
+        application = QApplication.instance()
+        if application is None:
+            return False
+        mime = application.clipboard().mimeData()
+        if mime is None:
+            return False
+        path = local_path_from_mime(mime)
+        if path:
+            self._load_local_path(path)
+            return True
+        raw = raw_image_from_mime(mime)
+        if raw is not None:
+            self._pending_source = (tr("Pasted image"), "")
+            self._load_dropped_bytes(raw)
+            return True
+        return False
 
     def _load_dropped_url(self, url: str) -> None:
         """Load an http(s) or ``data:`` image URL dropped onto the window."""
