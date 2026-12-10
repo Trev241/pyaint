@@ -17,7 +17,7 @@ canvas and palette.
 | `extends` | Optional parent `id`; parent fields are deep-merged then overridden by this recipe |
 | `hidden` | If true the recipe is infrastructure (a base) and is not shown in the dropdown |
 | `schema_version` | Recipe schema version (current: 1) |
-| `tools` | Which taught tools the setup flow should show, from: `Palette`, `Canvas`, `New Layer`, `Color Button`, `Color Button Okay` |
+| `tools` | Which taught tools the setup flow should show, from: `Palette`, `Canvas`, `Paint Bucket`, `Pencil`, `New Layer`, `Color Button`, `Color Button Okay` |
 | `supports_layers` / `supports_mspaint_mode` | Capability flags |
 | `drawing_settings` | Defaults applied on selection: `delay`, `pixel_size`, `jump_delay`, `jump_threshold` |
 | `drawing_options` | `ignore_white_pixels`, `ignore_transparent_pixels` |

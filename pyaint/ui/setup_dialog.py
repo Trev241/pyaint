@@ -36,6 +36,8 @@ from pyaint.ui.widgets import CheckBox, ImagePreview, pil_to_qpixmap
 _FRIENDLY = {
     "Palette": "Palette",
     "Canvas": "Canvas",
+    "Paint Bucket": "Paint bucket",
+    "Pencil": "Pencil",
     "New Layer": "New layer",
     "Color Button": "Color button",
     "Color Button Okay": "Color button OK",
@@ -44,15 +46,24 @@ _FRIENDLY = {
 _DESCRIPTIONS = {
     "Palette": "A grid of swatches. Click its top-left and bottom-right corners, then set the rows and columns.",
     "Canvas": "The drawing surface. Click its top-left and bottom-right corners.",
+    "Paint Bucket": "The fill/bucket tool button. Used by Edge tracing with fill.",
+    "Pencil": "The pencil tool button. Used to draw the contours before the fills.",
     "New Layer": "The button that creates a new layer (optional).",
     "Color Button": "A button clicked before palette selection (optional).",
     "Color Button Okay": "A button clicked after palette selection (optional).",
 }
 
 _BOX_TOOLS = {"Palette", "Canvas"}
-_COORD_TOOLS = {"New Layer", "Color Button", "Color Button Okay"}
+_COORD_TOOLS = {
+    "Paint Bucket",
+    "Pencil",
+    "New Layer",
+    "Color Button",
+    "Color Button Okay",
+}
 _MODIFIER_TOOLS = {"New Layer", "Color Button", "Color Button Okay"}
-_DELAY_TOOLS = {"Color Button", "Color Button Okay"}
+_ENABLE_TOOLS = _MODIFIER_TOOLS | {"Paint Bucket", "Pencil"}
+_DELAY_TOOLS = {"Paint Bucket", "Pencil", "Color Button", "Color Button Okay"}
 
 
 class SetupDialog(QDialog):
@@ -166,6 +177,8 @@ class SetupDialog(QDialog):
         enable_layout.addWidget(self._enable)
 
         modifier_row = QHBoxLayout()
+        self._modifier_box = QWidget()
+        self._modifier_box.setLayout(modifier_row)
         modifier_row.addWidget(QLabel(tr("Modifiers:")))
         self._modifiers = {}
         for key in ("ctrl", "alt", "shift"):
@@ -174,7 +187,7 @@ class SetupDialog(QDialog):
             self._modifiers[key] = box
             modifier_row.addWidget(box)
         modifier_row.addStretch(1)
-        enable_layout.addLayout(modifier_row)
+        enable_layout.addWidget(self._modifier_box)
 
         delay_row = QHBoxLayout()
         delay_row.addWidget(QLabel(tr("Delay (ms)")))
@@ -240,7 +253,8 @@ class SetupDialog(QDialog):
         self._palette_feedback.setVisible(is_box)
         if is_box:
             self._show_box_preview(name, entry)
-        self._enable_box.setVisible(name in _MODIFIER_TOOLS)
+        self._enable_box.setVisible(name in _ENABLE_TOOLS)
+        self._modifier_box.setVisible(name in _MODIFIER_TOOLS)
         self._clear_btn.setEnabled(
             bool(entry.get("status") or entry.get("box") or entry.get("coords"))
         )

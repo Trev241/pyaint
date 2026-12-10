@@ -111,17 +111,38 @@ image  →  fit + scale to the canvas
        →  replay them with pyautogui, selecting colours as it goes
 ```
 
-Three drawing modes, grouped in the **Mode** rail:
+Four drawing modes, grouped in the **Mode** rail:
 
 | Family | Mode | What it draws |
 |--------|------|---------------|
 | **Runs** | **Layered** | Colour runs, with lower layers merged away: fewer strokes, faster, smoother joins |
 | **Runs** | **Slotted** | Every run exactly as planned: no overdraw, more strokes |
 | **Contours** | **Edge tracing** (default) | Black line art from the image's edges (no colour fills) |
+| **Contours** | **Edge tracing with fill** | Closed black contours where the colour changes, then one bucket fill per region |
 
 > **Outline** is retired from the UI in favour of Edge tracing. Its planner and
 > settings are retained for compatibility, but old configs that selected it
 > open in Edge tracing.
+
+### Edge tracing with fill
+
+The fill mode plans colour-region boundaries as closed black contours, then
+clicks the bucket once inside each enclosed region. Large flat areas cost one
+click instead of a stroke per row, so it is the fastest mode for drawings, flat
+art and posters.
+
+Teach two extra tools in Setup, right below **Canvas**: **Paint bucket** and
+**Pencil**. The pencil draws the contours, then the bucket fills the regions.
+The bucket is required for this mode; the pencil is optional when the app is
+already on the pencil. Use a thin brush (1-3 px) in the app: a thicker brush
+covers the bucket points, and a broken contour lets the bucket leak.
+
+One **Precision** slider controls the colour cleanup. High values keep small
+regions and fine detail; low values merge specks and soft shading into fewer
+regions. The plan runs at the canvas resolution, so the preview stays fast even
+on a large photo. The preview shows the exact regions, the contours and a
+magenta cross on every bucket point before anything is drawn, so you can spot a
+wrong palette, a point on a line, or a fragile thin region.
 
 **Look** presets: *Balanced*, *Smooth* and *Fast draft* for the fill modes set
 pacing only; *Cartoon* and *Realistic* for Edge tracing set the edge cleanup

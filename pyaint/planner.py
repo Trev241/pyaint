@@ -47,6 +47,8 @@ SLOTTED = "slotted"
 LAYERED = "layered"
 OUTLINE = "outline"
 SKETCH = "sketch"
+#: Contour fill: closed black region boundaries plus one bucket point per region.
+OUTLINE_FILL = "outline_fill"
 #: Selectable edge sources for SKETCH mode.
 EDGE_CANNY = "canny"
 EDGE_EDGEDRAWING = "edgedrawing"
@@ -1488,59 +1490,37 @@ def _save_debug_stages(source_rgb, colors, stages, strokes, path):
         cv2.imwrite(f"{base}_strokes.png", view)
 
 
-def plan_outline(
+def _outline_labels(
     source,
-    xo: int,
-    yo: int,
-    step: int,
     size,
+    step,
     palette,
-    flags: int,
-    smooth_strength: float = OUTLINE_SMOOTHING,
-    join_distance: float = OUTLINE_JOIN_DISTANCE,
-    small_area: int = OUTLINE_SMALL_AREA,
-    tiny_area: int = OUTLINE_TINY_AREA,
-    similar_color: float = OUTLINE_SIMILAR_COLOR,
-    double_edges: bool = False,
-    debug: Optional[bool] = None,
-    debug_path: Optional[str] = None,
-    step_threshold: float = OUTLINE_STEP_THRESHOLD,
-    segmentation_colors: int = OUTLINE_SEGMENTATION_COLORS,
-) -> Cmap:
-    """Trace a cleaned label map into deduped outline polylines.
+    flags,
+    smooth_strength,
+    small_area,
+    tiny_area,
+    similar_color,
+    step_threshold,
+    segmentation_colors=OUTLINE_SEGMENTATION_COLORS,
+):
+    """Smooth and segment the fitted source into a cleaned label map.
 
-    INSTRUCTIONS.md pipeline: bilateral smooth -> adaptive Lab segmentation ->
-    soft-boundary merge -> selective small-region merge (twice) -> full
-    contours -> geometric dedupe -> simplify -> join -> drop tiny strokes. It
-    runs at the source resolution; distances are given in canvas pixels and
-    areas in grid cells, then scaled by the source-to-canvas factor before use.
-
-    Outline draws every contour in black, so segmentation is decoupled from the
-    target's drawing palette: ``segmentation_colors`` k-means colours are
-    derived from the image itself. Set it to 0 to fall back to the supplied
-    ``palette`` (used by tests and grid-only callers).
-
-    The soft-boundary merge (``step_threshold``) is what keeps shading,
-    gradients and soft shadows from being traced: touching components whose
-    *mean* Lab colours are within the threshold merge, while thin components
-    (outlines, lashes) are protected. Set ``step_threshold`` to 0 to disable it.
-
-    With ``double_edges`` the geometric dedupe is skipped, so every region's
-    full contour is drawn (shared edges overlap) rather than thinned to one
-    line. ``debug`` forces/denies the stage dumps for this call; ``None`` falls
-    back to the :data:`OUTLINE_DEBUG` environment flag.
+    Shared by :func:`plan_outline` and :func:`plan_fill`. Returns
+    ``(labels, lab, palette_lab, seg_colors, rgb, factor, factor_y, scale,
+    stages)`` or ``None`` when OpenCV is unavailable or the inputs are empty.
+    ``stages`` keeps the intermediate maps for the debug dump.
     """
     if _np is None:
-        return {}
+        return None
     tw, th = size
     canvas_w, canvas_h = tw * step, th * step
     src_w, src_h = source.size
     if canvas_w <= 0 or canvas_h <= 0 or src_w <= 0 or src_h <= 0:
-        return {}
+        return None
     colors = list(palette.color_list) if palette is not None else []
     use_adaptive = int(segmentation_colors) > 0
     if not use_adaptive and not colors:
-        return {}
+        return None
 
     factor = src_w / canvas_w
     factor_y = src_h / canvas_h
@@ -1594,13 +1574,26 @@ def plan_outline(
             float(similar_color),
         )
     stages["final"] = labels.copy()
+    return labels, lab, palette_lab, seg_colors, rgb, factor, factor_y, scale, stages
 
-    if debug is None:
-        debug = OUTLINE_DEBUG
 
-    contours = _collect_contours(
-        labels, max(2, int(round(OUTLINE_MIN_POINTS * factor)))
-    )
+def _trace_contours(
+    labels,
+    factor,
+    scale,
+    double_edges=False,
+    join_distance=OUTLINE_JOIN_DISTANCE,
+    min_points=None,
+):
+    """Trace a label map into source-resolution polylines.
+
+    Closed loops survive the length gate, so a fill plan can rely on them.
+    """
+    if _np is None:
+        return []
+    if min_points is None:
+        min_points = max(2, int(round(OUTLINE_MIN_POINTS * factor)))
+    contours = _collect_contours(labels, min_points)
     coverage = _np.zeros(labels.shape, _np.uint8)
     radius = max(1, int(round(OUTLINE_COVER_RADIUS * factor)))
     min_drop = max(1, int(round(OUTLINE_MIN_DROP_RUN * factor)))
@@ -1627,23 +1620,337 @@ def plan_outline(
 
     joined = _join_strokes(strokes, float(join_distance) * scale)
     min_length = OUTLINE_MIN_STROKE * scale
-    kept = [
+    return [
         stroke
         for stroke in joined
         if _is_closed(stroke) or _path_length(stroke) >= min_length
     ]
 
+
+def _strokes_to_canvas(strokes, xo, yo, factor, factor_y):
+    """Map source-resolution strokes back to canvas (screen) coordinates."""
+    return [
+        [
+            (int(round(xo + x / factor)), int(round(yo + y / factor_y)))
+            for x, y in stroke
+        ]
+        for stroke in strokes
+        if len(stroke) >= 2
+    ]
+
+
+def plan_outline(
+    source,
+    xo: int,
+    yo: int,
+    step: int,
+    size,
+    palette,
+    flags: int,
+    smooth_strength: float = OUTLINE_SMOOTHING,
+    join_distance: float = OUTLINE_JOIN_DISTANCE,
+    small_area: int = OUTLINE_SMALL_AREA,
+    tiny_area: int = OUTLINE_TINY_AREA,
+    similar_color: float = OUTLINE_SIMILAR_COLOR,
+    double_edges: bool = False,
+    debug: Optional[bool] = None,
+    debug_path: Optional[str] = None,
+    step_threshold: float = OUTLINE_STEP_THRESHOLD,
+    segmentation_colors: int = OUTLINE_SEGMENTATION_COLORS,
+) -> Cmap:
+    """Trace a cleaned label map into deduped outline polylines.
+
+    INSTRUCTIONS.md pipeline: bilateral smooth -> adaptive Lab segmentation ->
+    soft-boundary merge -> selective small-region merge (twice) -> full
+    contours -> geometric dedupe -> simplify -> join -> drop tiny strokes. It
+    runs at the source resolution; distances are given in canvas pixels and
+    areas in grid cells, then scaled by the source-to-canvas factor before use.
+
+    Outline draws every contour in black, so segmentation is decoupled from the
+    target's drawing palette: ``segmentation_colors`` k-means colours are
+    derived from the image itself. Set it to 0 to fall back to the supplied
+    ``palette`` (used by tests and grid-only callers).
+
+    The soft-boundary merge (``step_threshold``) is what keeps shading,
+    gradients and soft shadows from being traced: touching components whose
+    *mean* Lab colours are within the threshold merge, while thin components
+    (outlines, lashes) are protected. Set ``step_threshold`` to 0 to disable it.
+
+    With ``double_edges`` the geometric dedupe is skipped, so every region's
+    full contour is drawn (shared edges overlap) rather than thinned to one
+    line. ``debug`` forces/denies the stage dumps for this call; ``None`` falls
+    back to the :data:`OUTLINE_DEBUG` environment flag.
+    """
+    prepared = _outline_labels(
+        source,
+        size,
+        step,
+        palette,
+        flags,
+        smooth_strength,
+        small_area,
+        tiny_area,
+        similar_color,
+        step_threshold,
+        segmentation_colors,
+    )
+    if prepared is None:
+        return {}
+    labels, _lab, _palette_lab, seg_colors, rgb, factor, factor_y, scale, stages = (
+        prepared
+    )
+
+    kept = _trace_contours(labels, factor, scale, double_edges, join_distance)
+
+    if debug is None:
+        debug = OUTLINE_DEBUG
     if debug:
         _save_debug_stages(
             rgb, seg_colors, stages, kept, debug_path or OUTLINE_DEBUG_PATH
         )
 
-    result = [
-        [(int(round(xo + x / factor)), int(round(yo + y / factor_y))) for x, y in stroke]
-        for stroke in kept
-        if len(stroke) >= 2
-    ]
+    result = _strokes_to_canvas(kept, xo, yo, factor, factor_y)
     return {OUTLINE_COLOUR: result} if result else {}
+
+
+# ---------------------------------------------------------------------------
+# Contour fill: cleaned regions -> black boundaries + one bucket point each.
+# ---------------------------------------------------------------------------
+def fill_precision_params(precision):
+    """Map the 0-100 Precision slider to smoothing and the merge area.
+
+    ``0`` merges specks and soft shading aggressively; ``100`` keeps small
+    regions and fine detail. Returns ``(smooth_strength, small_area)`` where
+    ``small_area`` is in canvas pixels squared.
+    """
+    try:
+        value = float(precision)
+    except (TypeError, ValueError):
+        value = FILL_PRECISION_DEFAULT
+    clean = 1.0 - max(0.0, min(100.0, value)) / 100.0
+    return 4.0 * clean, int(round(4 + 92 * clean))
+
+
+def _fill_working_source(source, width, height):
+    """Downscale the source to the fitted canvas, bounded by a pixel cap.
+
+    Returns ``(working, factor_x, factor_y)``; the factors map working pixels
+    back to canvas pixels (``1.0`` when the source already fits).
+    """
+    width = max(1, int(width))
+    height = max(1, int(height))
+    scale = min(1.0, math.sqrt(FILL_MAX_WORKING_PIXELS / (width * height)))
+    work_w = max(1, int(round(width * scale)))
+    work_h = max(1, int(round(height * scale)))
+    if source.width <= work_w and source.height <= work_h:
+        return source, source.width / width, source.height / height
+    return (
+        source.resize((work_w, work_h), Image.LANCZOS),
+        work_w / width,
+        work_h / height,
+    )
+
+
+def _fill_points(
+    comp,
+    total,
+    labels,
+    colours,
+    flags,
+    xo,
+    yo,
+    factor,
+    factor_y,
+    scale,
+):
+    """One interior bucket point per component, away from the contours.
+
+    The distance is measured to the nearest *component* boundary, not to the
+    outside of the whole drawing, so a region in the middle of the canvas gets
+    a point near its centre. A single padded transform covers all components.
+    """
+    margin = max(1.0, FILL_SAFETY_MARGIN * scale)
+    boundary = _np.zeros(comp.shape, bool)
+    dx = comp[:, 1:] != comp[:, :-1]
+    dy = comp[1:, :] != comp[:-1, :]
+    boundary[:, 1:] |= dx
+    boundary[:, :-1] |= dx
+    boundary[1:, :] |= dy
+    boundary[:-1, :] |= dy
+    padded = _np.pad(boundary.astype(_np.uint8), 1, constant_values=1)
+    free = (padded == 0).astype(_np.uint8)
+    distance = cv2.distanceTransform(free, cv2.DIST_L2, 3)[1:-1, 1:-1]
+    maxima = _np.zeros(total + 1, _np.float32)
+    _np.maximum.at(maxima, comp.ravel(), distance.ravel())
+    candidates = (comp > 0) & (distance == maxima[comp])
+    ys, xs = _np.nonzero(candidates)
+    if not ys.size:
+        return [], []
+    comps = comp[ys, xs]
+    points = []
+    filled = []
+    for component in _np.unique(comps):
+        component = int(component)
+        if maxima[component] < margin:
+            continue
+        indices = _np.nonzero(comps == component)[0]
+        if not indices.size:
+            continue
+        # Prefer the plateau pixel closest to the plateau centre so a long
+        # region does not put the point at one end.
+        center_x = float(xs[indices].mean())
+        center_y = float(ys[indices].mean())
+        offsets = (xs[indices] - center_x) ** 2 + (ys[indices] - center_y) ** 2
+        pick = int(indices[int(_np.argmin(offsets))])
+        y = int(ys[pick])
+        x = int(xs[pick])
+        label = int(labels[y, x])
+        if label <= 0 or label > len(colours):
+            continue
+        colour = tuple(int(channel) for channel in colours[label - 1])
+        if colour == (255, 255, 255) and flags & IGNORE_WHITE:
+            continue
+        points.append(
+            (
+                colour,
+                (
+                    int(round(xo + x / factor)),
+                    int(round(yo + y / factor_y)),
+                ),
+            )
+        )
+        filled.append(component)
+    return points, filled
+
+
+def plan_fill_layers(
+    source,
+    xo: int,
+    yo: int,
+    step: int,
+    size,
+    palette,
+    flags: int,
+    fill_precision: int = FILL_PRECISION_DEFAULT,
+):
+    """Plan the contour-fill cmap plus the palette label map for the preview.
+
+    The work runs at the fitted canvas resolution, not the original image, and
+    the labels are the drawing palette directly. That keeps the plan fast and
+    makes the contours follow the colours the bucket will paint. Returns
+    ``(cmap, palette_labels, colours, factor, factor_y)`` or ``None`` when
+    OpenCV or the palette is missing.
+    """
+    if _np is None or palette is None:
+        return None
+    colours = list(palette.color_list)
+    if not colours:
+        return None
+    width = int(size[0]) * int(step)
+    height = int(size[1]) * int(step)
+    if width <= 0 or height <= 0:
+        return None
+
+    smooth_strength, merge_area = fill_precision_params(fill_precision)
+    working, factor, factor_y = _fill_working_source(source, width, height)
+    scale = min(factor, factor_y)
+
+    rgba = _np.asarray(working)
+    if rgba.ndim == 2:
+        rgb = _np.repeat(rgba[:, :, None], 3, axis=2)
+        alpha = None
+    else:
+        rgb = _np.ascontiguousarray(rgba[:, :, :3])
+        alpha = rgba[:, :, 3] if rgba.shape[2] > 3 else None
+
+    ignore_transparent = bool(flags & IGNORE_TRANSPARENT)
+    image_rgb, lab = _smooth_to_lab(rgb, smooth_strength)
+    palette_lab = _build_palette(colours)
+    labels = _quantize_to_palette(lab, palette_lab, alpha, ignore_transparent)
+    if flags & IGNORE_WHITE:
+        labels[_np.all(image_rgb >= 250, axis=2)] = 0
+
+    area = max(1, int(round(merge_area * factor * factor_y)))
+    labels = _merge_small_regions(labels, palette_lab, area, area, 0.0)
+
+    comp, total = _label_components(labels)
+    cmap: Cmap = {}
+
+    contours = _strokes_to_canvas(
+        _trace_contours(
+            labels,
+            factor,
+            scale,
+            double_edges=True,
+            min_points=2,
+        ),
+        xo,
+        yo,
+        factor,
+        factor_y,
+    )
+    if contours:
+        cmap[OUTLINE_COLOUR] = contours
+
+    fills, filled = _fill_points(
+        comp,
+        total,
+        labels,
+        colours,
+        flags,
+        xo,
+        yo,
+        factor,
+        factor_y,
+        scale,
+    )
+    by_colour = {}
+    for colour, point in fills:
+        by_colour.setdefault(colour, []).append([point])
+
+    # Keep the palette order so the colour-selection loop stays predictable.
+    for colour in colours:
+        if colour in by_colour:
+            cmap.setdefault(colour, []).extend(by_colour[colour])
+
+    # The preview paints only regions that actually get a bucket click, so a
+    # thin region that the margin skips shows as unpainted instead of filled.
+    preview_labels = labels.copy()
+    if filled:
+        preview_labels[~_np.isin(comp, filled)] = 0
+    else:
+        preview_labels[:] = 0
+    return cmap, preview_labels, colours, factor, factor_y
+
+
+def plan_fill(
+    source,
+    xo: int,
+    yo: int,
+    step: int,
+    size,
+    palette,
+    flags: int,
+    fill_precision: int = FILL_PRECISION_DEFAULT,
+) -> Cmap:
+    """Plan closed black contours plus one bucket point per colour region.
+
+    The labels are the drawing palette at the fitted canvas resolution, so the
+    contours follow exactly the colours the bucket will paint. Returns a normal
+    :data:`Cmap`: the black key holds contour strokes and every fill colour
+    holds 1-point strokes that the executor turns into bucket clicks.
+    """
+    layers = plan_fill_layers(
+        source,
+        xo,
+        yo,
+        step,
+        size,
+        palette,
+        flags,
+        fill_precision,
+    )
+    return layers[0] if layers else {}
 
 
 # ---------------------------------------------------------------------------
@@ -2105,6 +2412,7 @@ def plan_image(
     canny_aperture: int = SKETCH_CANNY_APERTURE,
     canny_l2: bool = SKETCH_CANNY_L2,
     canny_color_edges: bool = SKETCH_CANNY_COLOR_EDGES,
+    fill_precision: int = FILL_PRECISION_DEFAULT,
 ) -> Cmap:
     """Fit + quantise + plan a full image. Returns a stroke map (``cmap``).
 
@@ -2113,6 +2421,17 @@ def plan_image(
     modes still share :func:`quantize_image`.
     """
     source, (tw, th), xo, yo = fit_to_canvas(image, canvas, step)
+    if mode == OUTLINE_FILL:
+        return plan_fill(
+            source,
+            xo,
+            yo,
+            step,
+            (tw, th),
+            palette,
+            flags,
+            fill_precision,
+        )
     if mode == OUTLINE:
         return plan_outline(
             source,
@@ -2196,6 +2515,7 @@ def plan_region_image(
     canny_aperture: int = SKETCH_CANNY_APERTURE,
     canny_l2: bool = SKETCH_CANNY_L2,
     canny_color_edges: bool = SKETCH_CANNY_COLOR_EDGES,
+    fill_precision: int = FILL_PRECISION_DEFAULT,
 ) -> Cmap:
     """Fit + quantise + plan a sub-region. Returns a stroke map (``cmap``).
 
@@ -2204,6 +2524,17 @@ def plan_region_image(
     modes still share :func:`quantize_image`.
     """
     source, (tw, th), xo, yo = fit_region(image, region, canvas, step, canvas_target)
+    if mode == OUTLINE_FILL:
+        return plan_fill(
+            source,
+            xo,
+            yo,
+            step,
+            (tw, th),
+            palette,
+            flags,
+            fill_precision,
+        )
     if mode == OUTLINE:
         return plan_outline(
             source,

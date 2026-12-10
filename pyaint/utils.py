@@ -60,7 +60,11 @@ def estimate_drawing_seconds(cmap, delay, jump_delay, jump_threshold):
         estimated = 0.0
         for lines in cmap.values():
             last_end = None
-            for start_pos, end_pos in lines:
+            for line in lines:
+                if len(line) < 2:
+                    estimated += delay
+                    continue
+                start_pos, end_pos = line[0], line[-1]
                 estimated += delay
                 if last_end is not None:
                     jump = (
@@ -92,6 +96,8 @@ def estimate_path_seconds(cmap, speed, frame_interval, travel_delay, jump_thresh
             for stroke in strokes:
                 points = [(float(x), float(y)) for x, y in stroke]
                 if len(points) < 2:
+                    # A 1-point stroke is a single bucket click in contour fill.
+                    estimated += 0.15
                     continue
                 length = 0.0
                 for (x1, y1), (x2, y2) in zip(points, points[1:]):

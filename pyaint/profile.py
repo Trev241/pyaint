@@ -21,6 +21,8 @@ def _modifiers() -> Dict[str, bool]:
 TOOL_KEYS = (
     "Palette",
     "Canvas",
+    "Paint Bucket",
+    "Pencil",
     "New Layer",
     "Color Button",
     "Color Button Okay",
@@ -37,6 +39,18 @@ DEFAULT_TOOLS: Dict[str, Dict[str, Any]] = {
         "raw": None,
     },
     "Canvas": {"status": False, "box": None, "preview": None},
+    "Paint Bucket": {
+        "status": False,
+        "coords": None,
+        "enabled": False,
+        "delay": 0.15,
+    },
+    "Pencil": {
+        "status": False,
+        "coords": None,
+        "enabled": False,
+        "delay": 0.15,
+    },
     "New Layer": {
         "status": False,
         "coords": None,

@@ -302,6 +302,28 @@ class InspectorMixin:
         outline_layout.addWidget(self._chk_double_edges)
         drawing.add(self._outline_controls)
 
+        # Contour fill exposes one Precision slider instead of the raw outline
+        # thresholds; the planner maps it to smoothing and colour merges.
+        self._fill_precision = DualReadoutSlider(
+            tr("Precision"),
+            "precision",
+            0,
+            100,
+            70,
+            5,
+            hint=tr(
+                "Higher keeps small colour regions and fine detail; lower merges "
+                "specks and soft shading into fewer regions."
+            ),
+        )
+        self._fill_precision.changed.connect(self._on_fill_settings_changed)
+        self._fill_controls = QWidget()
+        fill_layout = QVBoxLayout(self._fill_controls)
+        fill_layout.setContentsMargins(0, 0, 0, 0)
+        fill_layout.setSpacing(4)
+        fill_layout.addWidget(self._fill_precision)
+        drawing.add(self._fill_controls)
+
         self._sketch_controls = QWidget()
         sketch_layout = QVBoxLayout(self._sketch_controls)
         sketch_layout.setContentsMargins(0, 0, 0, 0)

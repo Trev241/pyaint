@@ -154,7 +154,13 @@ def disabled_tools(recipe: "Recipe") -> Tuple[str, ...]:
     """Tools that should be switched off because the recipe does not use them."""
     return tuple(
         tool
-        for tool in ("New Layer", "Color Button", "Color Button Okay")
+        for tool in (
+            "New Layer",
+            "Color Button",
+            "Color Button Okay",
+            "Paint Bucket",
+            "Pencil",
+        )
         if tool not in recipe.tools
     )
 
@@ -216,6 +222,7 @@ _BUILTIN_DATA: Tuple[Dict[str, Any], ...] = (
         "hidden": True,
         "tools": [
             "Palette", "Canvas",
+            "Paint Bucket", "Pencil",
             "New Layer", "Color Button", "Color Button Okay",
         ],
         "supports_layers": True,
@@ -225,7 +232,7 @@ _BUILTIN_DATA: Tuple[Dict[str, Any], ...] = (
         "id": "browser-base",
         "name": "Browser canvas (base)",
         "hidden": True,
-        "tools": ["Palette", "Canvas"],
+        "tools": ["Palette", "Canvas", "Paint Bucket", "Pencil"],
         "supports_layers": False,
         "supports_mspaint_mode": False,
         "drawing_options": {"ignore_white_pixels": True},
@@ -245,7 +252,10 @@ _BUILTIN_DATA: Tuple[Dict[str, Any], ...] = (
         "extends": "desktop-base",
         "description": "Classic sampled-palette workflow; optional double-click mode.",
         # Classic Paint has no layers; override the desktop base's tool list.
-        "tools": ["Palette", "Canvas", "Color Button", "Color Button Okay"],
+        "tools": [
+            "Palette", "Canvas", "Paint Bucket", "Pencil",
+            "Color Button", "Color Button Okay",
+        ],
         "supports_layers": False,
         "drawing_settings": {
             "delay": 0.05,

@@ -318,6 +318,38 @@ class ScreenPainter:
             log.info(f"[ColorButtonOkay] Error during color button okay click: {e}")
             self._release_all_modifiers()
 
+    def _click_tool(self, entry, label: str) -> None:
+        """Click a taught toolbar button once, if it is configured."""
+        if not (entry.get("enabled") and entry.get("coords")):
+            return
+        try:
+            x, y = entry["coords"]
+            log.info(f"[{label}] selecting the tool at {(x, y)}")
+            self._click_with_modifiers((x, y), {}, label)
+            time.sleep(max(0.0, float(entry.get("delay", 0.15))))
+        except Exception as e:
+            log.info(f"[{label}] Error during tool click: {e}")
+            self._release_all_modifiers()
+
+    def pencil(self) -> None:
+        """Select the pencil tool before drawing contours."""
+        self._click_tool(self.bot.pencil, "Pencil")
+
+    def paint_bucket(self) -> None:
+        """Select the bucket tool before filling regions."""
+        self._click_tool(self.bot.paint_bucket, "PaintBucket")
+
+    def fill(self, point: Tuple[int, int]) -> None:
+        """Click the bucket once at ``point`` to fill the enclosed region."""
+        x, y = int(point[0]), int(point[1])
+        pyautogui.moveTo(x, y)
+        time.sleep(0.03)
+        # Use the same press/release path as the strokes; it is the path
+        # already hardened for the first click after a UI interaction.
+        self.press_left()
+        time.sleep(0.05)
+        self.release_left()
+
     # -- stroke execution ------------------------------------------------
     def _left_is_down(self) -> bool:
         """Whether Windows currently reports the left mouse button held."""

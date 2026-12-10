@@ -9,6 +9,7 @@ by the caller so the worker never touches the mutable ``Bot``.
 
 from __future__ import annotations
 
+import threading
 from typing import Dict, Optional, Tuple
 
 from PIL import Image
@@ -54,6 +55,7 @@ class PlanPreviewTask(QRunnable):
         flags: int,
         mode: str,
         plan_kwargs: Optional[Dict] = None,
+        cancel: Optional[threading.Event] = None,
     ):
         super().__init__()
         self.generation = generation
@@ -65,9 +67,12 @@ class PlanPreviewTask(QRunnable):
         self.flags = flags
         self.mode = mode
         self.plan_kwargs = plan_kwargs or {}
+        self.cancel = cancel or threading.Event()
         self.signals = _PlanSignals()
 
     def run(self) -> None:  # noqa: D102
+        if self.cancel.is_set():
+            return
         try:
             image = Image.open(self.image_path).convert("RGBA")
             frame, meta = render.preview(
@@ -80,8 +85,12 @@ class PlanPreviewTask(QRunnable):
                 self.mode,
                 self.plan_kwargs,
             )
+            if self.cancel.is_set():
+                return
             _safe_emit(
                 self.signals.ready, self.generation, pil_to_qimage(frame), meta
             )
         except Exception as exc:  # noqa: BLE001 - surfaced in the preview
+            if self.cancel.is_set():
+                return
             _safe_emit(self.signals.failed, self.generation, str(exc))

@@ -68,6 +68,7 @@ from pyaint import config as pyaint_config
 from pyaint import i18n
 from pyaint import image_search
 from pyaint import paths
+from pyaint import planner
 from pyaint.bot import Bot
 from pyaint.locators import detect_target
 from pyaint.log import log
@@ -305,6 +306,7 @@ class MainWindow(InspectorMixin, QMainWindow):
         self._preview_view = "source"
         self._preview_generation = 0
         self._preview_busy = False
+        self._preview_cancel = threading.Event()
         self._source_pixmap = None
         self._source_meta = ""
         self._preview_timer = QTimer(self)
@@ -461,6 +463,7 @@ class MainWindow(InspectorMixin, QMainWindow):
         # old configs, tests and internal callers can still exercise it.
         self._mode_combo.addItem(tr("Outline"), Bot.OUTLINE)
         self._mode_combo.addItem(tr("Edge tracing"), Bot.SKETCH)
+        self._mode_combo.addItem(tr("Edge tracing with fill"), Bot.OUTLINE_FILL)
         self._mode_combo.currentIndexChanged.connect(self._on_mode_changed)
 
         self._mode_rail = ModeRail(self._mode)
@@ -473,6 +476,7 @@ class MainWindow(InspectorMixin, QMainWindow):
         layout.insertWidget(layout.count() - 1, self._build_mode_block())
 
         look_box = QWidget()
+        self._look_box = look_box
         look_layout = QVBoxLayout(look_box)
         look_layout.setContentsMargins(0, 0, 0, 0)
         look_layout.setSpacing(6)
@@ -838,6 +842,7 @@ class MainWindow(InspectorMixin, QMainWindow):
             "tiny_area": self.bot.outline_tiny_area,
             "similar_color": self.bot.outline_similar_color,
             "step_threshold": self.bot.outline_step_threshold,
+            "fill_precision": self.bot.fill_precision,
             "sketch_edge_source": self.bot.sketch_edge_source,
             "sketch_smoothing": self.bot.sketch_smoothing,
             "sketch_join_distance": self.bot.sketch_join_distance,
@@ -887,6 +892,8 @@ class MainWindow(InspectorMixin, QMainWindow):
             return
         self._preview_generation += 1
         generation = self._preview_generation
+        self._preview_cancel.set()
+        self._preview_cancel = threading.Event()
         self._set_preview_busy(True)
         self._preview_meta.setText(tr("Updating\u2026"))
         task = PlanPreviewTask(
@@ -899,6 +906,7 @@ class MainWindow(InspectorMixin, QMainWindow):
             self.draw_options,
             self._mode,
             self._plan_kwargs(),
+            cancel=self._preview_cancel,
         )
         task.signals.ready.connect(self._on_preview_ready)
         task.signals.failed.connect(self._on_preview_failed)
@@ -1307,6 +1315,9 @@ class MainWindow(InspectorMixin, QMainWindow):
         self.bot.outline_step_threshold = float(
             settings.get("outline_step_threshold", 10.0)
         )
+        self.bot.fill_precision = int(
+            settings.get("fill_precision", planner.FILL_PRECISION_DEFAULT)
+        )
         self.bot.sketch_edge_source = str(
             settings.get("sketch_edge_source", Bot.EDGE_EDGEDRAWING)
         )
@@ -1470,6 +1481,7 @@ class MainWindow(InspectorMixin, QMainWindow):
             "outline_tiny_area": int(self.bot.outline_tiny_area),
             "outline_similar_color": float(self.bot.outline_similar_color),
             "outline_step_threshold": float(self.bot.outline_step_threshold),
+            "fill_precision": int(self.bot.fill_precision),
             "sketch_edge_source": str(self.bot.sketch_edge_source),
             "sketch_smoothing": float(self.bot.sketch_smoothing),
             "sketch_join_distance": float(self.bot.sketch_join_distance),
@@ -1531,6 +1543,10 @@ class MainWindow(InspectorMixin, QMainWindow):
         if "outline_step_threshold" in data:
             self.bot.outline_step_threshold = max(
                 0.0, float(data["outline_step_threshold"])
+            )
+        if "fill_precision" in data:
+            self.bot.fill_precision = max(
+                0, min(100, int(data["fill_precision"]))
             )
         if "sketch_edge_source" in data:
             self.bot.sketch_edge_source = str(data["sketch_edge_source"])
@@ -1596,6 +1612,7 @@ class MainWindow(InspectorMixin, QMainWindow):
         settings["outline_tiny_area"] = int(self.bot.outline_tiny_area)
         settings["outline_similar_color"] = float(self.bot.outline_similar_color)
         settings["outline_step_threshold"] = float(self.bot.outline_step_threshold)
+        settings["fill_precision"] = int(self.bot.fill_precision)
         settings["sketch_edge_source"] = str(self.bot.sketch_edge_source)
         settings["sketch_smoothing"] = float(self.bot.sketch_smoothing)
         settings["sketch_join_distance"] = float(self.bot.sketch_join_distance)
@@ -1671,6 +1688,14 @@ class MainWindow(InspectorMixin, QMainWindow):
                 "Cartoon for flat art or Realistic for photos, then tune only if "
                 "the result needs it."
             )
+        if mode == Bot.OUTLINE_FILL:
+            return tr(
+                "Edge tracing with fill draws closed black contours where the "
+                "colour changes, then fills each region with the bucket. Set a "
+                "thin brush (1-3 px) in the target app; a thicker brush covers "
+                "the bucket points. Teach the bucket and pencil in Setup, and "
+                "lower Precision if shading creates too many regions."
+            )
         return ""
 
     def _refresh_drawing_widgets(self) -> None:
@@ -1684,6 +1709,7 @@ class MainWindow(InspectorMixin, QMainWindow):
         self._outline_step_threshold.set_value(
             float(self.bot.outline_step_threshold)
         )
+        self._fill_precision.set_value(int(self.bot.fill_precision))
         source_index = self._sketch_source.findData(self.bot.sketch_edge_source)
         self._sketch_source.blockSignals(True)
         self._sketch_source.setCurrentIndex(
@@ -1728,10 +1754,14 @@ class MainWindow(InspectorMixin, QMainWindow):
         runs = self._mode in (Bot.LAYERED, Bot.SLOTTED)
         outline = self._mode == Bot.OUTLINE
         sketch = self._mode == Bot.SKETCH
+        fill = self._mode == Bot.OUTLINE_FILL
         self._runs_controls.setVisible(runs)
         self._outline_controls.setVisible(outline)
         self._sketch_controls.setVisible(sketch)
-        self._continuous_controls.setVisible(outline or sketch)
+        self._fill_controls.setVisible(fill)
+        self._continuous_controls.setVisible(outline or sketch or fill)
+        if getattr(self, "_look_box", None) is not None:
+            self._look_box.setVisible(not fill)
         self._update_guide()
         if getattr(self, "_mode_rail", None) is not None:
             self._mode_rail.set_mode(self._mode)
@@ -1911,6 +1941,14 @@ class MainWindow(InspectorMixin, QMainWindow):
         self.bot.outline_step_threshold = max(
             0.0, float(self._outline_step_threshold.value())
         )
+        self._store_drawing_settings()
+        self._save_config()
+        self._schedule_preview()
+
+    def _on_fill_settings_changed(self, value: float = 0.0) -> None:
+        if self._initializing:
+            return
+        self.bot.fill_precision = max(0, min(100, int(round(float(value)))))
         self._store_drawing_settings()
         self._save_config()
         self._schedule_preview()
@@ -2829,6 +2867,8 @@ class MainWindow(InspectorMixin, QMainWindow):
         return True
 
     def _resolve_cmap(self):
+        # A cache hit skips process(), so record the mode the plan belongs to.
+        self.bot.draw_mode = self._mode
         has_cache, cache_file = self.bot.get_cached_status(
             self._imname, flags=self.draw_options, mode=self._mode
         )
@@ -2862,6 +2902,7 @@ class MainWindow(InspectorMixin, QMainWindow):
         self._start_task(tr("Test draw"), self._test_draw_work, minimize=True, overlay=True)
 
     def _test_draw_work(self) -> None:
+        self._preview_cancel.set()
         cmap = self._resolve_cmap()
         total = sum(len(lines) for lines in cmap.values())
         self.bot.terminate = False
@@ -2913,6 +2954,16 @@ class MainWindow(InspectorMixin, QMainWindow):
             issues.append(
                 ("palette has only one colour", "Find the canvas", self.auto_detect)
             )
+        if self._mode == Bot.OUTLINE_FILL:
+            bucket = self.profile.get("Paint Bucket", {})
+            if not (bucket.get("enabled") and bucket.get("coords")):
+                issues.append(
+                    (
+                        tr("paint bucket not set"),
+                        tr("Set up"),
+                        self.open_setup,
+                    )
+                )
         return issues
 
     def _on_fix(self) -> None:
@@ -2938,8 +2989,14 @@ class MainWindow(InspectorMixin, QMainWindow):
         self._start_task(tr("Drawing"), self._draw_work, minimize=True, overlay=True)
 
     def _draw_work(self) -> None:
+        self._preview_cancel.set()
         start = time.time()
         cmap = self._resolve_cmap()
+        actions = sum(len(strokes) for strokes in cmap.values())
+        log.info(
+            f"[Draw] plan ready in {time.time() - start:.2f}s "
+            f"({actions} strokes/fills)"
+        )
         eta = self.bot.estimate_drawing_time(cmap)
         self._ready_countdown()
         self.signals.status.emit(tr("Drawing — estimated {eta}.", eta=eta))
