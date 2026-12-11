@@ -6,7 +6,7 @@ back. Click capture is handled by :mod:`pyaint.ui.capture`.
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
@@ -20,14 +20,24 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from pyaint.i18n import tr
 from pyaint.log import log
+from pyaint.palette import Palette
 from pyaint.ui.capture import pick_points
-from pyaint.ui.previews import delete_preview, load_preview_pixmap, store_box_preview
+from pyaint.ui.previews import (
+    delete_preview,
+    load_palette_raw,
+    load_preview_pixmap,
+    save_palette_raw,
+    store_box_preview,
+)
 from pyaint.ui.widgets import CheckBox, ImagePreview, pil_to_qpixmap
 
 _FRIENDLY = {
     "Palette": "Palette",
     "Canvas": "Canvas",
+    "Paint Bucket": "Paint bucket",
+    "Pencil": "Pencil",
     "New Layer": "New layer",
     "Color Button": "Color button",
     "Color Button Okay": "Color button OK",
@@ -36,25 +46,35 @@ _FRIENDLY = {
 _DESCRIPTIONS = {
     "Palette": "A grid of swatches. Click its top-left and bottom-right corners, then set the rows and columns.",
     "Canvas": "The drawing surface. Click its top-left and bottom-right corners.",
+    "Paint Bucket": "The fill/bucket tool button. Used by Edge tracing with fill.",
+    "Pencil": "The pencil tool button. Used to draw the contours before the fills.",
     "New Layer": "The button that creates a new layer (optional).",
     "Color Button": "A button clicked before palette selection (optional).",
     "Color Button Okay": "A button clicked after palette selection (optional).",
 }
 
 _BOX_TOOLS = {"Palette", "Canvas"}
-_COORD_TOOLS = {"New Layer", "Color Button", "Color Button Okay"}
+_COORD_TOOLS = {
+    "Paint Bucket",
+    "Pencil",
+    "New Layer",
+    "Color Button",
+    "Color Button Okay",
+}
 _MODIFIER_TOOLS = {"New Layer", "Color Button", "Color Button Okay"}
-_DELAY_TOOLS = {"Color Button", "Color Button Okay"}
+_ENABLE_TOOLS = _MODIFIER_TOOLS | {"Paint Bucket", "Pencil"}
+_DELAY_TOOLS = {"Paint Bucket", "Pencil", "Color Button", "Color Button Okay"}
 
 
 class SetupDialog(QDialog):
     def __init__(self, parent, bot, profile, required_tools=()):
         super().__init__(parent)
-        self.setWindowTitle("Pyaint — Setup")
+        self.setWindowTitle(tr("Pyaint — Setup"))
         self.resize(920, 600)
         self.bot = bot
         self.profile = profile
         self._current = None
+        self._palette_crop = None
 
         self._tools = [t for t in required_tools if t in _FRIENDLY]
 
@@ -91,13 +111,15 @@ class SetupDialog(QDialog):
 
         action_row = QHBoxLayout()
         action_row.setContentsMargins(0, 0, 0, 0)
-        self._teach_btn = QPushButton("Pick…")
-        self._teach_btn.setToolTip("Capture this region from the target app")
+        self._teach_btn = QPushButton(tr("Pick…"))
+        self._teach_btn.setToolTip(
+            tr("Drag a box on the target app to capture this region")
+        )
         self._teach_btn.clicked.connect(self._teach)
         action_row.addWidget(self._teach_btn)
-        self._clear_btn = QPushButton("Clear")
+        self._clear_btn = QPushButton(tr("Clear"))
         self._clear_btn.setObjectName("Danger")
-        self._clear_btn.setToolTip("Forget this tool's taught position")
+        self._clear_btn.setToolTip(tr("Forget this tool's taught position"))
         self._clear_btn.clicked.connect(self._clear_current)
         action_row.addWidget(self._clear_btn)
         action_row.addStretch(1)
@@ -107,12 +129,12 @@ class SetupDialog(QDialog):
         self._palette_box = QWidget()
         palette_layout = QHBoxLayout(self._palette_box)
         palette_layout.setContentsMargins(0, 0, 0, 0)
-        palette_layout.addWidget(QLabel("Rows"))
+        palette_layout.addWidget(QLabel(tr("Rows")))
         self._rows = QSpinBox()
         self._rows.setRange(1, 50)
         self._rows.setValue(int(self.profile["Palette"].get("rows", 6) or 6))
         palette_layout.addWidget(self._rows)
-        palette_layout.addWidget(QLabel("Columns"))
+        palette_layout.addWidget(QLabel(tr("Columns")))
         self._cols = QSpinBox()
         self._cols.setRange(1, 50)
         self._cols.setValue(int(self.profile["Palette"].get("cols", 8) or 8))
@@ -120,7 +142,16 @@ class SetupDialog(QDialog):
         palette_layout.addStretch(1)
         right_layout.addWidget(self._palette_box)
 
-        self._preview_label = QLabel("Preview")
+        # Re-sample the palette shortly after the grid size settles, so the
+        # preview follows the spinboxes without a fresh Pick….
+        self._resample_timer = QTimer(self)
+        self._resample_timer.setSingleShot(True)
+        self._resample_timer.setInterval(150)
+        self._resample_timer.timeout.connect(self._resample)
+        self._rows.valueChanged.connect(self._schedule_resample)
+        self._cols.valueChanged.connect(self._schedule_resample)
+
+        self._preview_label = QLabel(tr("Preview"))
         self._preview_label.setObjectName("FieldLabel")
         self._preview_label.setVisible(False)
         right_layout.addWidget(self._preview_label)
@@ -141,23 +172,25 @@ class SetupDialog(QDialog):
         self._enable_box = QWidget()
         enable_layout = QVBoxLayout(self._enable_box)
         enable_layout.setContentsMargins(0, 0, 0, 0)
-        self._enable = CheckBox("Enable this tool")
+        self._enable = CheckBox(tr("Enable this tool"))
         self._enable.toggled.connect(self._on_enable_toggled)
         enable_layout.addWidget(self._enable)
 
         modifier_row = QHBoxLayout()
-        modifier_row.addWidget(QLabel("Modifiers:"))
+        self._modifier_box = QWidget()
+        self._modifier_box.setLayout(modifier_row)
+        modifier_row.addWidget(QLabel(tr("Modifiers:")))
         self._modifiers = {}
         for key in ("ctrl", "alt", "shift"):
-            box = CheckBox(key.capitalize())
+            box = CheckBox(tr(key.capitalize()))
             box.toggled.connect(self._on_modifiers_toggled)
             self._modifiers[key] = box
             modifier_row.addWidget(box)
         modifier_row.addStretch(1)
-        enable_layout.addLayout(modifier_row)
+        enable_layout.addWidget(self._modifier_box)
 
         delay_row = QHBoxLayout()
-        delay_row.addWidget(QLabel("Delay (ms)"))
+        delay_row.addWidget(QLabel(tr("Delay (ms)")))
         self._delay = QSpinBox()
         self._delay.setRange(0, 5000)
         self._delay.setSingleStep(50)
@@ -172,9 +205,9 @@ class SetupDialog(QDialog):
 
         buttons = QHBoxLayout()
         buttons.addStretch(1)
-        cancel = QPushButton("Cancel")
+        cancel = QPushButton(tr("Cancel"))
         cancel.clicked.connect(self.reject)
-        save = QPushButton("Save")
+        save = QPushButton(tr("Save"))
         save.setObjectName("Primary")
         save.clicked.connect(self._save)
         buttons.addWidget(cancel)
@@ -194,7 +227,9 @@ class SetupDialog(QDialog):
         for row, name in enumerate(self._tools):
             entry = self.profile.get(name, {})
             mark = "✓" if entry.get("status") else "○"
-            self._list.item(row).setText(f"  {mark}   {_FRIENDLY[name]}")
+            self._list.item(row).setText(
+                tr("  {mark}   {name}", mark=mark, name=tr(_FRIENDLY[name]))
+            )
         self._list.blockSignals(False)
         if current in self._tools:
             self._list.setCurrentRow(self._tools.index(current))
@@ -206,10 +241,10 @@ class SetupDialog(QDialog):
         name = self._tools[row]
         self._current = name
         entry = self.profile.get(name, {})
-        self._name_label.setText(_FRIENDLY[name])
-        self._desc_label.setText(_DESCRIPTIONS.get(name, ""))
-        status = "Configured" if entry.get("status") else "Not set"
-        self._status_label.setText(f"Status: {status}")
+        self._name_label.setText(tr(_FRIENDLY[name]))
+        self._desc_label.setText(tr(_DESCRIPTIONS.get(name, "")))
+        status = tr("Configured") if entry.get("status") else tr("Not set")
+        self._status_label.setText(tr("Status: {status}", status=status))
         is_palette = name == "Palette"
         is_box = name in _BOX_TOOLS
         self._palette_box.setVisible(is_palette)
@@ -218,7 +253,8 @@ class SetupDialog(QDialog):
         self._palette_feedback.setVisible(is_box)
         if is_box:
             self._show_box_preview(name, entry)
-        self._enable_box.setVisible(name in _MODIFIER_TOOLS)
+        self._enable_box.setVisible(name in _ENABLE_TOOLS)
+        self._modifier_box.setVisible(name in _MODIFIER_TOOLS)
         self._clear_btn.setEnabled(
             bool(entry.get("status") or entry.get("box") or entry.get("coords"))
         )
@@ -237,14 +273,16 @@ class SetupDialog(QDialog):
         """
         is_palette = name == "Palette"
         self._preview_label.setText(
-            "Palette preview" if is_palette else "Canvas preview"
+            tr("Palette preview") if is_palette else tr("Canvas preview")
         )
 
         pixmap = load_preview_pixmap(entry.get("preview"))
         if pixmap is not None:
             self._palette_preview.set_pixmap(pixmap)
         else:
-            self._palette_preview.set_placeholder("No preview yet — click Pick…")
+            self._palette_preview.set_placeholder(
+                tr("No preview yet — click Pick…")
+            )
 
         if is_palette:
             coords = entry.get("color_coords") or {}
@@ -252,42 +290,63 @@ class SetupDialog(QDialog):
             cols = entry.get("cols")
             if entry.get("status") and coords:
                 grid = f" ({rows} × {cols})" if rows and cols else ""
-                feedback = f"✓ {len(coords)} colours sampled{grid}."
+                feedback = tr(
+                    "✓ {count} colours sampled{grid}.",
+                    count=len(coords),
+                    grid=grid,
+                )
             elif entry.get("status"):
-                feedback = (
+                feedback = tr(
                     "Configured, but no colour preview is saved. Pick it again "
                     "to check the swatches."
                 )
             elif pixmap is not None:
-                feedback = "Detected region shown — click Pick… to sample and confirm."
+                feedback = tr(
+                    "Detected region shown — click Pick… to sample and confirm."
+                )
             else:
-                feedback = "Not set yet."
+                feedback = tr("Not set yet.")
         else:
             box = entry.get("box")
             if entry.get("status") and box and len(box) == 4:
                 width = abs(int(box[2]) - int(box[0]))
                 height = abs(int(box[3]) - int(box[1]))
-                feedback = f"✓ Canvas region captured ({width} × {height} px)."
+                feedback = tr(
+                    "✓ Canvas region captured ({width} × {height} px).",
+                    width=width,
+                    height=height,
+                )
             elif pixmap is not None:
-                feedback = "Detected region shown — click Pick… to confirm."
+                feedback = tr("Detected region shown — click Pick… to confirm.")
             else:
-                feedback = "Not set yet."
+                feedback = tr("Not set yet.")
         self._palette_feedback.setText(feedback)
 
     def _teach(self) -> None:
         name = self._current
         if name is None:
             return
-        friendly = _FRIENDLY[name]
+        friendly = tr(_FRIENDLY[name])
         if name in _BOX_TOOLS:
-            result = pick_points(self, 2, f"Click the UPPER-LEFT then LOWER-RIGHT corner of the {friendly}.")
+            result = pick_points(
+                self,
+                2,
+                tr(
+                    "Drag a box around the {tool} in the target app.",
+                    tool=friendly,
+                ),
+            )
             if not result:
                 return
             (x1, y1), (x2, y2) = result.points
             box = [min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2)]
             self._apply_box(name, box, image=result.image)
         else:
-            result = pick_points(self, 1, f"Click the {friendly} in the target app.")
+            result = pick_points(
+                self,
+                1,
+                tr("Click the {tool} in the target app.", tool=friendly),
+            )
             if not result:
                 return
             x, y = result.points[0]
@@ -313,7 +372,8 @@ class SetupDialog(QDialog):
                     # Sampling failed; do not leave a half-configured palette
                     # showing as ready. The warning was already shown.
                     entry["status"] = False
-                    return
+                # ``_resample`` owns the palette status.
+                return
         except Exception as exc:  # noqa: BLE001
             entry["status"] = False
             log.info(f"[Setup] applying {name} failed: {exc}")
@@ -321,80 +381,111 @@ class SetupDialog(QDialog):
             self.activateWindow()
             QMessageBox.warning(
                 self,
-                "Setup",
-                f"Could not apply the {_FRIENDLY.get(name, name)} setting: {exc}",
+                tr("Setup"),
+                tr(
+                    "Could not apply the {tool} setting: {error}",
+                    tool=tr(_FRIENDLY.get(name, name)),
+                    error=exc,
+                ),
             )
             return
         entry["status"] = True
 
-    def _setup_palette(self, box, image=None) -> bool:
-        """Sample a taught palette box. Returns ``False`` if it could not run."""
-        rows = self._rows.value()
-        cols = self._cols.value()
+    def _schedule_resample(self, *_args) -> None:
+        self._resample_timer.start()
+
+    def _resample(self) -> bool:
+        """Re-sample the palette grid from the stored raw crop."""
         entry = self.profile["Palette"]
+        box = entry.get("box")
+        if not box or len(box) != 4:
+            return False
+        crop = self._palette_crop
+        if crop is None:
+            crop = load_palette_raw(entry.get("raw"))
+            if crop is None:
+                return False
+            self._palette_crop = crop
+        rows = int(self._rows.value())
+        cols = int(self._cols.value())
+        try:
+            palette = Palette(
+                box=(0, 0, crop.width, crop.height),
+                rows=rows,
+                columns=cols,
+                image=crop,
+            )
+            # The crop starts at the box origin; move the samples back there.
+            positions = {
+                colour: (x + box[0], y + box[1])
+                for colour, (x, y) in palette.colors_pos.items()
+            }
+            self.bot.init_palette(colors_pos=positions)
+        except Exception as exc:  # noqa: BLE001
+            log.info(f"[Setup] palette re-sample failed: {exc}")
+            return False
+
         entry["rows"] = rows
         entry["cols"] = cols
+        # Tuple keys are not JSON-serializable; config saving would fail forever.
+        entry["color_coords"] = {
+            str(key): list(value) for key, value in positions.items()
+        }
+        entry["status"] = len(positions) > 1
+        store_box_preview(
+            entry,
+            "Palette",
+            (0, 0, crop.width, crop.height),
+            crop,
+            self.profile.target,
+            rows,
+            cols,
+        )
+        self._show_box_preview("Palette", entry)
+        if len(positions) <= 1:
+            self._palette_feedback.setText(
+                tr("Only one distinct colour sampled — check the rows and columns.")
+            )
+        return True
+
+    def _setup_palette(self, box, image=None) -> bool:
+        """Sample a taught palette box. Returns ``False`` if it could not run."""
+        entry = self.profile["Palette"]
         if image is None:
             # Without the screenshot from teaching time, the only fallback is a
             # fresh grab -- which shows this dialog, not the target palette. Do
             # not silently sample the wrong thing.
+            entry["status"] = False
             self.raise_()
             self.activateWindow()
             QMessageBox.warning(
                 self,
-                "Palette",
-                "Could not capture the screen while teaching, so the palette "
-                "cannot be sampled. Close other windows and try again.",
+                tr("Palette"),
+                tr(
+                    "Could not capture the screen while teaching, so the palette "
+                    "cannot be sampled. Close other windows and try again."
+                ),
             )
             return False
         if box[2] - box[0] < 2 or box[3] - box[1] < 2:
+            entry["status"] = False
             self.raise_()
             self.activateWindow()
             QMessageBox.warning(
                 self,
-                "Palette",
-                "The two corners are on top of each other, so there is no "
-                "palette to sample. Pick the top-left and bottom-right corners "
-                "of the swatch grid.",
+                tr("Palette"),
+                tr(
+                    "The two corners are on top of each other, so there is no "
+                    "palette to sample. Pick the top-left and bottom-right corners "
+                    "of the swatch grid."
+                ),
             )
             return False
-        try:
-            palette = self.bot.init_palette(
-                pbox=(box[0], box[1], box[2] - box[0], box[3] - box[1]),
-                prows=rows,
-                pcols=cols,
-                image=image,
-            )
-            entry["color_coords"] = {str(k): list(v) for k, v in palette.colors_pos.items()}
-            preview = store_box_preview(
-                entry, "Palette", box, image, self.profile.target, rows, cols
-            )
-            if preview is not None:
-                self._palette_preview.set_pixmap(pil_to_qpixmap(preview))
-            if len(palette.colors) <= 1:
-                # Make sure the warning is not a hidden modal if the picker
-                # left the dialog behind/ inactive.
-                self.raise_()
-                self.activateWindow()
-                QMessageBox.warning(
-                    self,
-                    "Palette",
-                    "Only one distinct colour was sampled. Make sure the target "
-                    "app was visible when you clicked the corners, and that the "
-                    "rows/columns match the palette.",
-                )
-            return True
-        except Exception as exc:  # noqa: BLE001
-            log.info(f"[Setup] palette sampling failed: {exc}")
-            self.raise_()
-            self.activateWindow()
-            QMessageBox.warning(
-                self,
-                "Palette",
-                f"Could not sample the palette: {exc}. Make sure the target app "
-                "was visible when you clicked the corners.",
-            )
-            return False
+        entry["rows"] = int(self._rows.value())
+        entry["cols"] = int(self._cols.value())
+        self._palette_crop = image.crop((box[0], box[1], box[2], box[3]))
+        entry["raw"] = save_palette_raw(image, box, self.profile.target)
+        return self._resample()
 
     # ------------------------------------------------------------------
     def _clear_current(self) -> None:
@@ -409,9 +500,11 @@ class SetupDialog(QDialog):
             return
         answer = QMessageBox.question(
             self,
-            "Clear setting",
-            f"Forget the learned {_FRIENDLY[name]} position? You can pick it "
-            "again at any time.",
+            tr("Clear setting"),
+            tr(
+                "Forget the learned {tool} position? You can pick it again at any time.",
+                tool=tr(_FRIENDLY[name]),
+            ),
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
@@ -428,6 +521,9 @@ class SetupDialog(QDialog):
             entry["preview"] = None
             if name == "Palette":
                 entry["color_coords"] = None
+                delete_preview(entry.get("raw"))
+                entry["raw"] = None
+                self._palette_crop = None
                 self.bot._palette = None
             # ``bot._canvas`` derives from ``profile["Canvas"]["box"]`` above.
         else:

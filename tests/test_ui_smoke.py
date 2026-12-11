@@ -15,6 +15,8 @@ import pytest
 pytest.importorskip("PySide6")
 
 from PIL import Image  # noqa: E402
+from PySide6.QtCore import QEvent, QPointF, Qt, QTimer  # noqa: E402
+from PySide6.QtGui import QKeyEvent, QMouseEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from pyaint.bot import Bot  # noqa: E402
@@ -40,11 +42,15 @@ def isolated_config(tmp_path, monkeypatch):
     test that clears the profile would otherwise overwrite the developer's real
     config (and delete the real cache) on close.
     """
-    from pyaint import paths
+    from pyaint import i18n, paths
     from pyaint.ui import main_window as main_window_module
 
     monkeypatch.setattr(paths, "PROJECT_ROOT", str(tmp_path))
     monkeypatch.setattr(paths, "CONFIG_PATH", str(tmp_path / "config.json"))
+    # Keep the UI in English whatever the machine's locale is: the suite asserts
+    # English strings, and the language tests opt in to pt/ru explicitly.
+    monkeypatch.setattr(i18n, "system_language", lambda: "en")
+    i18n.set_language("en")
     # Keep the old "first run is empty" semantics for every test that does not
     # opt in to the bundled sample explicitly.
     monkeypatch.setattr(main_window_module, "DEFAULT_SAMPLE", "")
@@ -690,7 +696,7 @@ def test_pick_points_minimizes_and_captures_before_overlay(app, monkeypatch):
     sentinel = Image.new("RGB", (10, 10), (1, 2, 3))
 
     class FakeOverlay:
-        def __init__(self, count, prompt):
+        def __init__(self, count, prompt, image=None):
             self.points = [(1, 1), (2, 2)]
 
         def exec(self):
@@ -732,50 +738,178 @@ def test_pick_prefers_physical_cursor_position(monkeypatch):
     assert capture._physical_cursor_pos((10, 20)) == (10, 20)
 
 
-def test_pick_points_real_overlay_accepts_on_final_click(app, monkeypatch):
-    """Regression: the real overlay must return its points, not vanish.
+def _drag_overlay(real_overlay):
+    """Subclasse que arrasta de (10,10) a (150,90) e aperta Enter."""
 
-    Hiding a modal QDialog exits its ``exec()`` loop with ``Rejected``, so the
-    old ``hide()`` + deferred ``accept()`` made ``pick_points`` return ``None``
-    and silently dropped every taught point (preview blank, status unset).
-    """
+    class DraggingOverlay(real_overlay):
+        instance = None
+
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            DraggingOverlay.instance = self
+
+        def showEvent(self, event):  # noqa: N802
+            super().showEvent(event)
+            QTimer.singleShot(0, self._drag_then_confirm)
+            # A broken build must not hang the suite; a timeout counts as "no box".
+            QTimer.singleShot(2000, self.reject)
+
+        def _drag_then_confirm(self):
+            steps = (
+                (QEvent.MouseButtonPress, (10, 10), Qt.LeftButton, Qt.LeftButton),
+                (QEvent.MouseMove, (150, 90), Qt.NoButton, Qt.LeftButton),
+                (QEvent.MouseButtonRelease, (150, 90), Qt.LeftButton, Qt.NoButton),
+            )
+            handlers = {
+                QEvent.MouseButtonPress: self.mousePressEvent,
+                QEvent.MouseMove: self.mouseMoveEvent,
+                QEvent.MouseButtonRelease: self.mouseReleaseEvent,
+            }
+            for kind, point, button, buttons in steps:
+                event = QMouseEvent(
+                    kind, QPointF(*point), QPointF(*point), button, buttons, Qt.NoModifier
+                )
+                handlers[kind](event)
+            self.keyPressEvent(
+                QKeyEvent(QEvent.KeyPress, Qt.Key_Return, Qt.NoModifier)
+            )
+
+    return DraggingOverlay
+
+
+def test_overlay_drag_then_enter_returns_the_box(app, monkeypatch):
     from PIL import Image
-    from PySide6.QtCore import QPointF, QEvent, QTimer, Qt
-    from PySide6.QtGui import QMouseEvent
 
     import pyaint.ui.capture as capture
 
-    sentinel = Image.new("RGB", (10, 10), (1, 2, 3))
-    monkeypatch.setattr(capture.pyautogui, "screenshot", lambda *a, **k: sentinel)
-    # Picks store the physical cursor position, not Qt's logical event point.
-    class FakePoint:
-        x, y = 4, 5
-    monkeypatch.setattr(capture.pyautogui, "position", lambda: FakePoint())
+    image = Image.new("RGB", (400, 300), (240, 240, 240))
+    monkeypatch.setattr(capture.pyautogui, "screenshot", lambda *a, **k: image)
+    monkeypatch.setattr(
+        capture, "_physical_cursor_pos", iter([(100, 50), (260, 130)]).__next__
+    )
 
-    real_overlay = capture._PickOverlay
+    dragging = _drag_overlay(capture._PickOverlay)
+    monkeypatch.setattr(capture, "_PickOverlay", dragging)
+    result = capture.pick_points(None, 2, "prompt")
 
-    class ClickingOverlay(real_overlay):
+    # The overlay is built after the grab, so it really paints the screenshot.
+    assert dragging.instance is not None
+    assert dragging.instance._image is image
+    assert result is not None
+    assert result.points == [(100, 50), (260, 130)]
+    assert result.image is image
+
+
+def test_overlay_refuses_a_box_outside_the_capture(app, monkeypatch):
+    from PIL import Image
+
+    import pyaint.ui.capture as capture
+
+    image = Image.new("RGB", (400, 300), (240, 240, 240))
+    monkeypatch.setattr(capture.pyautogui, "screenshot", lambda *a, **k: image)
+    # Second point lands past the captured screen's right edge.
+    monkeypatch.setattr(
+        capture, "_physical_cursor_pos", iter([(100, 50), (900, 700)]).__next__
+    )
+
+    seen = {}
+
+    class Outside(_drag_overlay(capture._PickOverlay)):
+        def _drag_then_confirm(self):
+            super()._drag_then_confirm()
+            seen["accepted"] = self.points != []
+            seen["hint"] = self._hint.text()
+            self.reject()
+
+    monkeypatch.setattr(capture, "_PickOverlay", Outside)
+    assert capture.pick_points(None, 2, "prompt") is None
+    assert seen["accepted"] is False
+    assert "captured screen" in seen["hint"]
+
+
+def test_overlay_enter_without_drag_confirms_nothing(app, monkeypatch):
+    """Enter alone must not confirm; the overlay stays open for a real drag."""
+    from PIL import Image
+
+    import pyaint.ui.capture as capture
+
+    image = Image.new("RGB", (400, 300), (0, 0, 0))
+    monkeypatch.setattr(capture.pyautogui, "screenshot", lambda *a, **k: image)
+    monkeypatch.setattr(
+        capture, "_physical_cursor_pos", iter([(100, 50), (260, 130)]).__next__
+    )
+
+    seen = {}
+
+    class BareEnterFirst(_drag_overlay(capture._PickOverlay)):
+        def _drag_then_confirm(self):
+            self.keyPressEvent(
+                QKeyEvent(QEvent.KeyPress, Qt.Key_Return, Qt.NoModifier)
+            )
+            seen["confirmed"] = self.points != []
+            seen["still_open"] = self.result() == 0
+            super()._drag_then_confirm()
+
+    monkeypatch.setattr(capture, "_PickOverlay", BareEnterFirst)
+    result = capture.pick_points(None, 2, "prompt")
+    assert seen == {"confirmed": False, "still_open": True}
+    assert result is not None
+    assert result.points == [(100, 50), (260, 130)]
+
+
+def test_overlay_click_without_drag_is_ignored(app, monkeypatch):
+    from PIL import Image
+
+    import pyaint.ui.capture as capture
+
+    image = Image.new("RGB", (400, 300), (0, 0, 0))
+    monkeypatch.setattr(capture.pyautogui, "screenshot", lambda *a, **k: image)
+    monkeypatch.setattr(
+        capture, "_physical_cursor_pos", iter([(100, 50), (100, 50)]).__next__
+    )
+
+    seen = {}
+
+    class ClickOnly(capture._PickOverlay):
         def showEvent(self, event):  # noqa: N802
             super().showEvent(event)
-            QTimer.singleShot(0, self._click_corners)
 
-        def _click_corners(self):
-            for _ in range(2):
-                click = QMouseEvent(
-                    QEvent.MouseButtonPress,
-                    QPointF(4, 5),
-                    QPointF(4, 5),
-                    Qt.LeftButton,
-                    Qt.LeftButton,
-                    Qt.NoModifier,
+            def click():
+                point = QPointF(10, 10)
+                self.mousePressEvent(
+                    QMouseEvent(
+                        QEvent.MouseButtonPress, point, point,
+                        Qt.LeftButton, Qt.LeftButton, Qt.NoModifier,
+                    )
                 )
-                self.mousePressEvent(click)
+                self.mouseReleaseEvent(
+                    QMouseEvent(
+                        QEvent.MouseButtonRelease, point, point,
+                        Qt.LeftButton, Qt.NoButton, Qt.NoModifier,
+                    )
+                )
+                seen["box"] = self._box_physical
+                self.reject()
 
-    monkeypatch.setattr(capture, "_PickOverlay", ClickingOverlay)
-    result = capture.pick_points(None, 2, "prompt")
-    assert result is not None
-    assert len(result.points) == 2
-    assert result.image is sentinel
+            QTimer.singleShot(0, click)
+            QTimer.singleShot(2000, self.reject)
+
+    monkeypatch.setattr(capture, "_PickOverlay", ClickOnly)
+    assert capture.pick_points(None, 2, "prompt") is None
+    assert seen["box"] is None
+
+
+def test_overlay_hint_moves_to_the_opposite_half(app, monkeypatch):
+    from PySide6.QtCore import QPoint
+
+    import pyaint.ui.capture as capture
+
+    overlay = capture._PickOverlay(2, "prompt")
+    overlay.resize(800, 600)
+    overlay._place_hint(QPoint(400, 50))
+    assert overlay._hint.y() > 300
+    overlay._place_hint(QPoint(400, 550))
+    assert overlay._hint.y() < 300
 
 
 def test_setup_teach_palette_samples_and_previews(app, tmp_path, monkeypatch):
@@ -936,6 +1070,166 @@ def test_setup_clear_tool_forgets_palette(app, tmp_path, monkeypatch):
         dialog.close()
 
 
+def test_setup_rows_change_resamples_without_repick(app, tmp_path, monkeypatch):
+    import pyaint.ui.setup_dialog as setup_module
+    from pyaint.profile import Profile
+    from pyaint.ui.capture import PickResult
+    from pyaint.ui.setup_dialog import SetupDialog
+
+    image = _teachable_palette_image()
+    profile = Profile()
+    profile["Palette"]["rows"] = 2
+    profile["Palette"]["cols"] = 4
+    dialog = SetupDialog(None, Bot(), profile, required_tools=("Palette", "Canvas"))
+    try:
+        monkeypatch.setattr(
+            setup_module,
+            "pick_points",
+            lambda parent, count, prompt: PickResult([(100, 50), (260, 130)], image),
+        )
+        dialog._teach()
+        assert len(profile["Palette"]["color_coords"]) == 8
+        # Tuple keys are not JSON-serializable; the profile must survive a save.
+        json.dumps(profile["Palette"]["color_coords"])
+
+        dialog._rows.setValue(1)
+        assert dialog._resample_timer.isActive()
+        dialog._resample_timer.stop()
+        assert dialog._resample() is True
+
+        assert profile["Palette"]["rows"] == 1
+        assert len(profile["Palette"]["color_coords"]) == 4
+        assert dialog._palette_preview._original is not None
+    finally:
+        dialog.close()
+
+
+def test_setup_rows_change_works_after_reopen(app, tmp_path, monkeypatch):
+    import pyaint.ui.setup_dialog as setup_module
+    from pyaint.profile import Profile
+    from pyaint.ui.capture import PickResult
+    from pyaint.ui.setup_dialog import SetupDialog
+
+    image = _teachable_palette_image()
+    profile = Profile()
+    profile["Palette"]["rows"] = 2
+    profile["Palette"]["cols"] = 4
+    dialog = SetupDialog(None, Bot(), profile, required_tools=("Palette", "Canvas"))
+    try:
+        monkeypatch.setattr(
+            setup_module,
+            "pick_points",
+            lambda parent, count, prompt: PickResult([(100, 50), (260, 130)], image),
+        )
+        dialog._teach()
+        assert profile["Palette"]["raw"]
+    finally:
+        dialog.close()
+
+    reopened = SetupDialog(None, Bot(), profile, required_tools=("Palette", "Canvas"))
+    try:
+        reopened._cols.setValue(2)
+        reopened._resample_timer.stop()
+        assert reopened._resample() is True
+        assert profile["Palette"]["cols"] == 2
+        # 2 rows x 2 cols over the four swatch centres: four distinct colours.
+        assert len(profile["Palette"]["color_coords"]) == 4
+    finally:
+        reopened.close()
+
+
+def test_setup_rows_change_without_a_raw_crop_does_nothing(app, tmp_path):
+    """An old config has a box but no raw crop: no crash, no preview change."""
+    from pyaint.profile import Profile
+    from pyaint.ui.setup_dialog import SetupDialog
+
+    profile = Profile()
+    profile["Palette"]["box"] = [100, 50, 260, 130]
+    profile["Palette"]["rows"] = 2
+    profile["Palette"]["cols"] = 4
+    dialog = SetupDialog(None, Bot(), profile, required_tools=("Palette", "Canvas"))
+    try:
+        dialog._rows.setValue(3)
+        dialog._resample_timer.stop()
+
+        assert dialog._resample() is False
+        assert profile["Palette"]["rows"] == 2
+        assert profile["Palette"]["color_coords"] is None
+        assert dialog._palette_preview._original is None
+    finally:
+        dialog.close()
+
+
+def test_setup_clear_deletes_the_raw_palette_crop(app, tmp_path, monkeypatch):
+    import os
+
+    import pyaint.ui.setup_dialog as setup_module
+    from pyaint import paths
+    from pyaint.profile import Profile
+    from pyaint.ui.capture import PickResult
+    from pyaint.ui.setup_dialog import SetupDialog
+
+    image = _teachable_palette_image()
+    profile = Profile()
+    profile["Palette"]["rows"] = 2
+    profile["Palette"]["cols"] = 4
+    dialog = SetupDialog(None, Bot(), profile, required_tools=("Palette", "Canvas"))
+    try:
+        monkeypatch.setattr(
+            setup_module,
+            "pick_points",
+            lambda parent, count, prompt: PickResult([(100, 50), (260, 130)], image),
+        )
+        dialog._teach()
+        raw = os.path.join(paths.PROJECT_ROOT, profile["Palette"]["raw"])
+        assert os.path.exists(raw)
+
+        dialog._clear_tool("Palette")
+
+        assert profile["Palette"]["raw"] is None
+        assert not os.path.exists(raw)
+    finally:
+        dialog.close()
+
+
+def test_setup_degenerate_grid_warns_inline_not_modal(app, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    import pyaint.ui.setup_dialog as setup_module
+    from pyaint.profile import Profile
+    from pyaint.ui.capture import PickResult
+    from pyaint.ui.setup_dialog import SetupDialog
+
+    calls = []
+    monkeypatch.setattr(
+        QMessageBox, "warning", staticmethod(lambda *a, **k: calls.append(a))
+    )
+    image = _teachable_palette_image()
+    profile = Profile()
+    profile["Palette"]["rows"] = 2
+    profile["Palette"]["cols"] = 2
+    dialog = SetupDialog(None, Bot(), profile, required_tools=("Palette", "Canvas"))
+    try:
+        # A box over the flat background samples one colour only.
+        monkeypatch.setattr(
+            setup_module,
+            "pick_points",
+            lambda parent, count, prompt: PickResult([(300, 200), (390, 290)], image),
+        )
+        dialog._teach()
+        calls.clear()
+
+        dialog._rows.setValue(3)
+        dialog._resample_timer.stop()
+        dialog._resample()
+
+        assert calls == []
+        assert "one distinct colour" in dialog._palette_feedback.text()
+        assert profile["Palette"]["status"] is False
+    finally:
+        dialog.close()
+
+
 def test_pick_rejects_points_outside_the_captured_screen(app, monkeypatch):
     """A pick on an uncaptured monitor must not become a silently bad box."""
     from PIL import Image
@@ -946,7 +1240,7 @@ def test_pick_rejects_points_outside_the_captured_screen(app, monkeypatch):
     sentinel = Image.new("RGB", (1280, 720))
 
     class FakeOverlay:
-        def __init__(self, count, prompt):
+        def __init__(self, count, prompt, image=None):
             self.points = [(1500, 900)]  # outside the primary screenshot
 
         def exec(self):
@@ -1781,3 +2075,145 @@ def test_setup_panel_stays_shut_after_the_user_closes_it(app, tmp_path, monkeypa
         assert window._setup_touched is True
     finally:
         window.close()
+
+
+# ---------------------------------------------------------------------------
+# Language selector
+# ---------------------------------------------------------------------------
+
+
+def _write_language_config(tmp_path, code):
+    (tmp_path / "config.json").write_text(
+        json.dumps({"language": code}), encoding="utf-8"
+    )
+
+
+def test_language_combo_lists_the_three_languages_in_the_top_bar(app, tmp_path):
+    from pyaint import i18n
+
+    _write_language_config(tmp_path, "en")
+    window = MainWindow(Bot())
+    try:
+        items = [
+            (window._lang_combo.itemData(i), window._lang_combo.itemText(i))
+            for i in range(window._lang_combo.count())
+        ]
+        assert items == [("en", "English"), ("pt", "Português"), ("ru", "Русский")]
+        assert window._lang_combo.currentData() == "en"
+        assert window._topbar.isAncestorOf(window._lang_combo)
+        assert window._lang_combo.currentData() == i18n.current_language()
+    finally:
+        window.close()
+
+
+def test_language_combo_reflects_the_saved_language(app, tmp_path):
+    _write_language_config(tmp_path, "ru")
+    window = MainWindow(Bot())
+    try:
+        assert window._lang_combo.currentData() == "ru"
+    finally:
+        window.close()
+
+
+def test_language_change_saves_and_offers_a_restart(app, monkeypatch, tmp_path):
+    from PySide6.QtWidgets import QMessageBox
+
+    import pyaint.ui.main_window as mw
+
+    _write_language_config(tmp_path, "en")
+    relaunched = []
+    monkeypatch.setattr(mw, "_relaunch", lambda: relaunched.append(True))
+    monkeypatch.setattr(
+        QMessageBox,
+        "question",
+        staticmethod(lambda *a, **k: QMessageBox.StandardButton.No),
+    )
+
+    window = MainWindow(Bot())
+    try:
+        window._lang_combo.setCurrentIndex(window._lang_combo.findData("pt"))
+
+        assert window.tools["language"] == "pt"
+        saved = json.loads((tmp_path / "config.json").read_text("utf-8"))
+        assert saved["language"] == "pt"
+        assert relaunched == []
+        from pyaint import i18n
+
+        assert window._notice._text.text() == i18n.tr(
+            "Language saved. It will apply the next time Pyaint starts."
+        )
+    finally:
+        window.close()
+
+
+def test_language_change_restarts_when_confirmed(app, monkeypatch, tmp_path):
+    from PySide6.QtWidgets import QMessageBox
+
+    import pyaint.ui.main_window as mw
+
+    _write_language_config(tmp_path, "en")
+    relaunched = []
+    monkeypatch.setattr(mw, "_relaunch", lambda: relaunched.append(True))
+    monkeypatch.setattr(
+        QMessageBox,
+        "question",
+        staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes),
+    )
+
+    window = MainWindow(Bot())
+    window._lang_combo.setCurrentIndex(window._lang_combo.findData("ru"))
+
+    assert relaunched == [True]
+    saved = json.loads((tmp_path / "config.json").read_text("utf-8"))
+    assert saved["language"] == "ru"
+
+
+def test_language_change_is_refused_while_drawing(app, monkeypatch, tmp_path):
+    from PySide6.QtWidgets import QMessageBox
+
+    _write_language_config(tmp_path, "en")
+    asked = []
+    monkeypatch.setattr(
+        QMessageBox, "question", staticmethod(lambda *a, **k: asked.append(a))
+    )
+    window = MainWindow(Bot())
+    try:
+        window._busy = True
+        window._lang_combo.setCurrentIndex(window._lang_combo.findData("ru"))
+
+        assert asked == []
+        assert window._lang_combo.currentData() == "en"
+        assert window.tools["language"] == "en"
+        saved = json.loads((tmp_path / "config.json").read_text("utf-8"))
+        assert saved["language"] == "en"
+        from pyaint import i18n
+
+        assert window._notice._text.text() == i18n.tr(
+            "Finish or stop the current run before changing the language."
+        )
+    finally:
+        window.close()
+
+
+def test_resolve_language_prefers_saved_and_falls_back_to_the_system(monkeypatch):
+    from pyaint import i18n
+    import pyaint.ui.main_window as mw
+
+    monkeypatch.setattr(i18n, "system_language", lambda: "ru")
+    assert mw.resolve_language({}) == "ru"
+    assert mw.resolve_language({"language": "pt"}) == "pt"
+    assert mw.resolve_language({"language": "de"}) == "ru"
+
+
+def test_window_builds_in_another_language(app, tmp_path):
+    """The catalogue, not just the selector, must reach the widgets."""
+    from pyaint import i18n
+
+    (tmp_path / "config.json").write_text('{"language": "pt"}', encoding="utf-8")
+    window = MainWindow(Bot())
+    try:
+        assert i18n.current_language() == "pt"
+        assert window._auto_btn.text() == "Encontrar a tela"
+    finally:
+        window.close()
+        i18n.set_language("en")

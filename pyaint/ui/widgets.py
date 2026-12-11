@@ -42,6 +42,7 @@ from PySide6.QtWidgets import (
 )
 
 
+from pyaint.i18n import tr
 from pyaint.ui import bands, modes
 from pyaint.ui.paper import paper_path, tokens
 
@@ -279,7 +280,7 @@ class NoticeBanner(SheetCard):
         self._close = QToolButton()
         self._close.setObjectName("NoticeClose")
         self._close.setText("\u2715")
-        self._close.setToolTip("Dismiss")
+        self._close.setToolTip(tr("Dismiss"))
         self._close.clicked.connect(self.clear)
         layout.addWidget(self._close)
 
@@ -412,10 +413,12 @@ class SetupRow(QWidget):
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.StrongFocus)
-        self.setToolTip("Canvas and palette status — click to review setup.")
-        self.setAccessibleName("Setup")
+        self.setToolTip(
+            tr("Canvas and palette status — click to review setup.")
+        )
+        self.setAccessibleName(tr("Setup"))
         self.setAccessibleDescription(
-            "Shows which setup steps are done. Press to reveal the setup actions."
+            tr("Shows which setup steps are done. Press to reveal the setup actions.")
         )
         self._steps = [("Target", True), ("Canvas", False),
                        ("Image", False), ("Draw", False)]
@@ -543,12 +546,15 @@ class SetupRow(QWidget):
         font.setWeight(QFont.DemiBold)
         painter.setFont(font)
         painter.setPen(ink)
-        painter.drawText(QRectF(16, 0, 64, self.height()),
-                         int(Qt.AlignLeft | Qt.AlignVCenter), "Setup")
+        heading = tr("Setup")
+        painter.drawText(QRectF(16, 0, self.width(), self.height()),
+                         int(Qt.AlignLeft | Qt.AlignVCenter), heading)
 
-        x = 78.0
+        # Start the steps after the heading, whatever its translated width is.
+        x = 16.0 + painter.fontMetrics().horizontalAdvance(heading) + 22.0
         cy = self.height() / 2.0
         for label, done in self._steps:
+            text = tr(label)
             if done:
                 self._check(painter, x + 7, cy, success)
             else:
@@ -557,9 +563,9 @@ class SetupRow(QWidget):
             font.setWeight(QFont.Normal if done else QFont.DemiBold)
             painter.setFont(font)
             painter.setPen(muted if done else ink)
-            width = painter.fontMetrics().horizontalAdvance(label)
+            width = painter.fontMetrics().horizontalAdvance(text)
             painter.drawText(QRectF(x + 18, 0, width + 8, self.height()),
-                             int(Qt.AlignLeft | Qt.AlignVCenter), label)
+                             int(Qt.AlignLeft | Qt.AlignVCenter), text)
             x += 18 + width + 22
 
         painter.save()
@@ -670,7 +676,7 @@ class SectionHeader(QWidget):
             self.setFocusPolicy(Qt.StrongFocus)
             self.setAccessibleName(title)
             self.setAccessibleDescription(
-                "Press to expand or collapse this section."
+                tr("Press to expand or collapse this section.")
             )
             self._set_chevron(False)
 
@@ -695,9 +701,9 @@ class SectionHeader(QWidget):
         self._chevron.set_open(open_)
         if self._collapsible:
             self.setAccessibleDescription(
-                "Expanded. Press to collapse this section."
+                tr("Expanded. Press to collapse this section.")
                 if open_
-                else "Collapsed. Press to expand this section."
+                else tr("Collapsed. Press to expand this section.")
             )
 
     # -- events --------------------------------------------------------
@@ -1099,11 +1105,11 @@ class ModeRail(QWidget):
 
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
-        title = QLabel("Mode")
+        title = QLabel(tr("Mode"))
         title.setObjectName("FieldLabel")
         header.addWidget(title)
         header.addStretch(1)
-        hint = QLabel("choose one")
+        hint = QLabel(tr("choose one"))
         hint.setObjectName("FieldHint")
         header.addWidget(hint)
         layout.addLayout(header)
@@ -1113,11 +1119,11 @@ class ModeRail(QWidget):
         self._group.setExclusive(True)
         self._buttons = {}
         for family, items in modes.MODE_FAMILIES:
-            family_label = QLabel(family)
+            family_label = QLabel(tr(family))
             family_label.setObjectName("FamilyLabel")
             layout.addWidget(family_label)
             for name, mode in items:
-                button = QRadioButton(name)
+                button = QRadioButton(tr(name))
                 button.setObjectName("ModeRailItem")
                 button.setChecked(mode == current)
                 button.toggled.connect(

@@ -11,6 +11,39 @@ and this project uses calendar versioning with a
 
 ## [Unreleased]
 
+### Added
+- Edge tracing with fill: closed black contours where the colour changes, then
+  one bucket fill per colour region, with a Precision slider and a live preview.
+- Paint bucket and pencil are taught tools in Setup, shown below the canvas.
+- Pasting an image (Ctrl+V) loads it straight from the clipboard, including
+  screenshots and images copied from a browser.
+
+### Changed
+- Same-colour runs in a block are drawn as one continuous stroke, so a filled
+  area no longer lifts the button once per row.
+- The canvas and palette picker now shows the dragged region like a screenshot
+  tool and confirms with Enter.
+- Changing the palette grid size in Setup now re-samples and refreshes the
+  preview immediately.
+- A language picker next to the target selector switches the interface between
+  English, Portuguese and Russian, and offers to restart so it applies at once.
+- Every interface string now comes from the translation catalogue, so the whole
+  window changes language after the restart.
+- Double-clicking `main.py` on Windows re-launches the app without a console
+  window, and keeps the console when started from a terminal.
+- The Windows build no longer opens a console window behind the app.
+
+### Fixed
+- The contour-fill preview and drawing no longer stall on large images; the plan
+  now runs at the canvas resolution and computes all bucket points in one pass.
+- Bucket points now sit at the centre of each region, and the preview marks them
+  with a magenta cross. Thin regions are skipped instead of painting the contour.
+- Portuguese and Russian accents in the contour-fill strings are correct.
+- The bucket fill sends the first fill of each colour twice: Paint swallows the
+  first canvas click after a palette swatch, and the second click fills the
+  region.
+- The fill preview paints regions without a bucket point white instead of black.
+
 ## [2026.1.1] - 2026-10-18
 
 ### Changed

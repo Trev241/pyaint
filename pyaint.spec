@@ -13,18 +13,32 @@ executable — see ``pyaint/paths.py``.
 
 from PyInstaller.utils.hooks import collect_submodules
 
+import glob
+import os
+
+import PySide6
+
 # pynput loads its platform backends lazily; collect them so the listener and
 # the setup-wizard click capture work from a frozen build.
 hiddenimports = collect_submodules("pynput")
+
+#: Translation catalogues plus Qt's own strings for the supported languages.
+datas = [
+    ("assets/pyaint.ico", "assets"),
+    ("assets/koala.png", "assets"),
+    ("pyaint/locales/*.json", "pyaint/locales"),
+]
+_qt_translations = os.path.join(os.path.dirname(PySide6.__file__), "translations")
+for _name in ("qtbase_pt_BR.qm", "qtbase_ru.qm"):
+    _path = os.path.join(_qt_translations, _name)
+    if os.path.exists(_path):
+        datas.append((_path, "PySide6/translations"))
 
 a = Analysis(
     ["main.py"],
     pathex=[],
     binaries=[],
-    datas=[
-        ("assets/pyaint.ico", "assets"),
-        ("assets/koala.png", "assets"),
-    ],
+    datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
@@ -60,9 +74,10 @@ exe = EXE(
     upx=True,
     upx_exclude=[],
     runtime_tmpdir=None,
-    # Keep a console for v0.1.0: the app logs progress and errors there and it
-    # makes bug reports actionable. Revisit before a polished 1.0.
-    console=True,
+    # No console window: Pyaint is a GUI app and its log output goes nowhere
+    # useful when launched from Explorer. Crash tracebacks still surface in a
+    # dialog (disable_windowed_traceback=False).
+    console=False,
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,

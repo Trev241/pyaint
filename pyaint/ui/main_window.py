@@ -13,6 +13,7 @@ import io
 import os
 import re
 import shutil
+import sys
 import tempfile
 import threading
 import time
@@ -28,16 +29,19 @@ from PySide6.QtCore import (
     QAbstractAnimation,
     QEasingCurve,
     QEvent,
+    QLibraryInfo,
     QObject,
     QPoint,
+    QProcess,
     QPropertyAnimation,
     QSize,
     Qt,
     QThreadPool,
     QTimer,
+    QTranslator,
     Signal,
 )
-from PySide6.QtGui import QGuiApplication, QIcon, QPixmap
+from PySide6.QtGui import QGuiApplication, QIcon, QKeySequence, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -61,13 +65,16 @@ from PySide6.QtWidgets import (
 )
 
 from pyaint import config as pyaint_config
+from pyaint import i18n
 from pyaint import image_search
 from pyaint import paths
+from pyaint import planner
 from pyaint.bot import Bot
 from pyaint.locators import detect_target
 from pyaint.log import log
 from pyaint.palette import DEFAULT_METRIC, METRIC_CIEDE2000, METRIC_RGB, METRICS
 from pyaint.profile import Profile
+from pyaint.i18n import tr
 from pyaint.targets import (
     apply_profile_defaults,
     get_recipe,
@@ -192,6 +199,56 @@ def _unwrap_image_redirect(url: str) -> str:
     return url
 
 
+#: Qt ships ``qtbase_pt_BR.qm`` and ``qtbase_ru.qm``; there is no plain ``pt``.
+_QT_LOCALES = {"pt": "pt_BR", "ru": "ru"}
+
+# The Qt translator is reference-counted in Python: without a live reference Qt
+# drops it and the standard dialogs revert to English.
+_QT_TRANSLATOR = None
+
+
+def resolve_language(config) -> str:
+    """The saved language when valid, else the one Windows is using."""
+    saved = config.get("language") if isinstance(config, dict) else None
+    if saved in i18n.LANGUAGES:
+        return saved
+    return i18n.system_language()
+
+
+def _relaunch() -> None:
+    """Start a fresh copy of Pyaint detached, so this process can exit."""
+    if getattr(sys, "frozen", False):
+        program, arguments = sys.executable, sys.argv[1:]
+    elif os.path.basename(sys.argv[0]) == "__main__.py":
+        # ``python -m pyaint``: argv[0] is the package's __main__.py.
+        program, arguments = sys.executable, ["-m", "pyaint"] + sys.argv[1:]
+    else:
+        program, arguments = sys.executable, sys.argv
+    QProcess.startDetached(program, arguments)
+
+
+def _install_qt_translations(app, code: str) -> None:
+    """Translate Qt's own dialogs (buttons, standard labels) when we can."""
+    global _QT_TRANSLATOR
+    locale_name = _QT_LOCALES.get(code)
+    if not locale_name:
+        return
+    filename = f"qtbase_{locale_name}.qm"
+    directories = [QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)]
+    bundle = getattr(sys, "_MEIPASS", "")
+    if bundle:
+        directories.append(os.path.join(bundle, "PySide6", "translations"))
+    for directory in directories:
+        path = os.path.join(directory, filename)
+        if not os.path.isfile(path):
+            continue
+        translator = QTranslator(app)
+        if translator.load(path):
+            app.installTranslator(translator)
+            _QT_TRANSLATOR = translator
+            return
+
+
 class MainWindow(InspectorMixin, QMainWindow):
     def __init__(self, bot: Bot):
         super().__init__()
@@ -216,6 +273,7 @@ class MainWindow(InspectorMixin, QMainWindow):
         # handlers do not immediately flip the selector back to Custom.
         self._applying_sketch_preset = False
         self._busy = False
+        self._restarting = False
         self._last_url = ""
         # Durable copy of the most recently loaded image, restored on startup.
         self._last_image_path = ""
@@ -248,6 +306,7 @@ class MainWindow(InspectorMixin, QMainWindow):
         self._preview_view = "source"
         self._preview_generation = 0
         self._preview_busy = False
+        self._preview_cancel = threading.Event()
         self._source_pixmap = None
         self._source_meta = ""
         self._preview_timer = QTimer(self)
@@ -266,16 +325,19 @@ class MainWindow(InspectorMixin, QMainWindow):
         self.signals.image_ready.connect(self._set_image_path)
         self.bot.progress_callback = self._emit_progress
 
-        # Resolve the theme before building widgets so the first paint is right.
+        # Resolve the theme and language before building widgets so the first
+        # paint is right and every label is looked up in the right catalogue.
         self._theme_mode = "auto"
+        startup_config = {}
         try:
-            self._theme_mode = str(
-                pyaint_config.load_config(self._config_path).get("theme", "auto")
-            )
+            startup_config = pyaint_config.load_config(self._config_path)
         except Exception:
-            pass
+            startup_config = {}
+        self._theme_mode = str(startup_config.get("theme", "auto"))
         if self._theme_mode not in theme.THEME_MODES:
             self._theme_mode = "auto"
+        self._language = resolve_language(startup_config)
+        i18n.set_language(self._language)
         self.tokens = theme.resolve_tokens(self._theme_mode)
         app = QApplication.instance()
         if app is not None:
@@ -357,15 +419,25 @@ class MainWindow(InspectorMixin, QMainWindow):
         brand.setObjectName("TopBarBrand")
         layout.addWidget(brand)
 
-        label = QLabel("Drawing in")
+        label = QLabel(tr("Drawing in"))
         label.setObjectName("TopBarLabel")
         layout.addWidget(label)
 
         self._target_combo = QComboBox()
         self._target_combo.setMinimumWidth(220)
-        self._target_combo.setToolTip("Choose the app Pyaint draws in")
+        self._target_combo.setToolTip(tr("Choose the app Pyaint draws in"))
         self._target_combo.currentIndexChanged.connect(self._on_target_changed)
         layout.addWidget(self._target_combo)
+
+        # Language sits right of the target picker: no dialog needed to switch.
+        self._lang_combo = QComboBox()
+        self._lang_combo.setMinimumWidth(118)
+        self._lang_combo.setToolTip(tr("Interface language"))
+        self._lang_combo.setAccessibleName(tr("Interface language"))
+        for code, native in i18n.LANGUAGES.items():
+            self._lang_combo.addItem(native, code)
+        self._lang_combo.currentIndexChanged.connect(self._on_language_changed)
+        layout.addWidget(self._lang_combo)
 
         layout.addStretch(1)
 
@@ -385,12 +457,13 @@ class MainWindow(InspectorMixin, QMainWindow):
 
         self._mode_combo = QComboBox()
         self._mode_combo.setVisible(False)
-        self._mode_combo.addItem("Layered", Bot.LAYERED)
-        self._mode_combo.addItem("Slotted", Bot.SLOTTED)
+        self._mode_combo.addItem(tr("Layered"), Bot.LAYERED)
+        self._mode_combo.addItem(tr("Slotted"), Bot.SLOTTED)
         # Outline is retired from the rail, but the state holder keeps it so
         # old configs, tests and internal callers can still exercise it.
-        self._mode_combo.addItem("Outline", Bot.OUTLINE)
-        self._mode_combo.addItem("Edge tracing", Bot.SKETCH)
+        self._mode_combo.addItem(tr("Outline"), Bot.OUTLINE)
+        self._mode_combo.addItem(tr("Edge tracing"), Bot.SKETCH)
+        self._mode_combo.addItem(tr("Edge tracing with fill"), Bot.OUTLINE_FILL)
         self._mode_combo.currentIndexChanged.connect(self._on_mode_changed)
 
         self._mode_rail = ModeRail(self._mode)
@@ -403,10 +476,11 @@ class MainWindow(InspectorMixin, QMainWindow):
         layout.insertWidget(layout.count() - 1, self._build_mode_block())
 
         look_box = QWidget()
+        self._look_box = look_box
         look_layout = QVBoxLayout(look_box)
         look_layout.setContentsMargins(0, 0, 0, 0)
         look_layout.setSpacing(6)
-        look_label = QLabel("Look")
+        look_label = QLabel(tr("Look"))
         look_label.setObjectName("FieldLabel")
         look_layout.addWidget(look_label)
         self._look_control = PaperSegmented(
@@ -443,8 +517,8 @@ class MainWindow(InspectorMixin, QMainWindow):
         if panel is None:
             return
         if text is None:
-            kicker = "About this mode"
-            text = self._MODE_GUIDE.get(self._mode, "")
+            kicker = tr("About this mode")
+            text = self._mode_guide(self._mode)
         panel.set_note(kicker or "", text)
 
     @staticmethod
@@ -457,6 +531,15 @@ class MainWindow(InspectorMixin, QMainWindow):
     def eventFilter(self, obj, event) -> bool:  # noqa: N802
         """Swap the guide note to the hovered/focused control's own help."""
         kind = event.type()
+        if kind == QEvent.KeyPress and event.matches(QKeySequence.Paste):
+            # Paste an image from the clipboard. Text-only clipboards fall
+            # through so a focused field still pastes its text normally.
+            if (
+                isinstance(obj, QWidget)
+                and obj.window() is self
+                and self._paste_image()
+            ):
+                return True
         if kind in (QEvent.Enter, QEvent.FocusIn):
             if isinstance(obj, QWidget) and obj.window() is self:
                 text = self._guide_text_for(obj)
@@ -497,9 +580,9 @@ class MainWindow(InspectorMixin, QMainWindow):
         options = []
         for key, label in look_options(self._mode):
             tagline = look_by_key(self._mode, key).get("tagline", "")
-            options.append((key, label, tagline))
+            options.append((key, tr(label), tr(tagline)))
         if self._look_current_key() == "custom":
-            options.append(("custom", "Custom", ""))
+            options.append(("custom", tr("Custom"), ""))
         return options
 
     def _refresh_look_control(self) -> None:
@@ -571,13 +654,13 @@ class MainWindow(InspectorMixin, QMainWindow):
         layout.setContentsMargins(0, 0, 0, 4)
         layout.setSpacing(8)
 
-        title = QLabel("Image")
+        title = QLabel(tr("Image"))
         title.setObjectName("ImageTitle")
         layout.addWidget(title)
 
-        self._back_btn = QPushButton("← Results")
+        self._back_btn = QPushButton(tr("← Results"))
         self._back_btn.setObjectName("ToolBarButton")
-        self._back_btn.setToolTip("Back to the search results")
+        self._back_btn.setToolTip(tr("Back to the search results"))
         self._back_btn.clicked.connect(self._show_results)
         self._back_btn.setVisible(False)
         layout.addWidget(self._back_btn)
@@ -585,10 +668,10 @@ class MainWindow(InspectorMixin, QMainWindow):
         self._url_edit = QLineEdit()
         self._url_edit.setObjectName("SearchField")
         self._url_edit.setPlaceholderText(
-            "Paste a URL or path, or type words to search"
+            tr("Paste a URL or path, or type words to search")
         )
         self._url_edit.setToolTip(
-            "Image URL or file path — or type words to search online"
+            tr("Image URL or file path — or type words to search online")
         )
         self._url_edit.returnPressed.connect(self._on_load_clicked)
         # Browse is a trailing action *inside* the field, so it reads as a
@@ -596,19 +679,21 @@ class MainWindow(InspectorMixin, QMainWindow):
         self._browse_action = self._url_edit.addAction(
             icon("folder", self.tokens["fg"], 16), QLineEdit.TrailingPosition
         )
-        self._browse_action.setToolTip("Browse for an image file…")
+        self._browse_action.setToolTip(tr("Browse for an image file…"))
         self._browse_action.triggered.connect(self._open_file)
         self._url_edit.textChanged.connect(self._on_url_changed)
         layout.addWidget(self._url_edit, 1)
 
-        self._load_btn = PaperButton("Load")
+        self._load_btn = PaperButton(tr("Load"))
         self._load_btn.setObjectName("LoadButton")
-        self._load_btn.setToolTip("Load the URL or path, or search for the words above")
+        self._load_btn.setToolTip(
+            tr("Load the URL or path, or search for the words above")
+        )
         self._load_btn.setEnabled(False)
         self._load_btn.clicked.connect(self._on_load_clicked)
         layout.addWidget(self._load_btn)
 
-        self._source_label = QLabel("Source")
+        self._source_label = QLabel(tr("Source"))
         self._source_label.setObjectName("SourceLabel")
         layout.addWidget(self._source_label)
 
@@ -620,7 +705,7 @@ class MainWindow(InspectorMixin, QMainWindow):
                 self._provider_combo.count() - 1, provider.description, Qt.ToolTipRole
             )
         self._provider_combo.setToolTip(
-            "Where online image searches look. Openverse has the broadest coverage."
+            tr("Where online image searches look. Openverse has the broadest coverage.")
         )
         self._provider_combo.currentIndexChanged.connect(self._on_provider_changed)
         layout.addWidget(self._provider_combo)
@@ -652,7 +737,7 @@ class MainWindow(InspectorMixin, QMainWindow):
         stage_header = QHBoxLayout()
         stage_header.setContentsMargins(2, 0, 2, 0)
         stage_header.setSpacing(8)
-        self._image_info = QLabel("No image loaded.")
+        self._image_info = QLabel(tr("No image loaded."))
         self._image_info.setObjectName("ImageMeta")
         stage_header.addWidget(self._image_info)
         stage_header.addStretch(1)
@@ -660,15 +745,15 @@ class MainWindow(InspectorMixin, QMainWindow):
         # Source / Preview / Compare view switch. Making all three explicit
         # (rather than a source/preview toggle) keeps the planned result obvious
         # from the first launch.
-        self._view_source_btn = QPushButton("Source")
-        self._view_source_btn.setToolTip("Show only the loaded image.")
-        self._view_preview_btn = QPushButton("Preview")
+        self._view_source_btn = QPushButton(tr("Source"))
+        self._view_source_btn.setToolTip(tr("Show only the loaded image."))
+        self._view_preview_btn = QPushButton(tr("Preview"))
         self._view_preview_btn.setToolTip(
-            "Show only the planned result, updating as settings change."
+            tr("Show only the planned result, updating as settings change.")
         )
-        self._view_split_btn = QPushButton("Compare")
+        self._view_split_btn = QPushButton(tr("Compare"))
         self._view_split_btn.setToolTip(
-            "Show the source and the planned result side by side."
+            tr("Show the source and the planned result side by side.")
         )
         self._view_group = QButtonGroup(self)
         self._view_group.setExclusive(True)
@@ -698,7 +783,7 @@ class MainWindow(InspectorMixin, QMainWindow):
         self._preview_spinner.setVisible(False)
         stage_header.addWidget(self._preview_spinner)
 
-        self._preview_meta = QLabel("No image")
+        self._preview_meta = QLabel(tr("No image"))
         self._preview_meta.setObjectName("StageMeta")
         stage_header.addWidget(self._preview_meta)
         stage_layout.addLayout(stage_header)
@@ -766,6 +851,7 @@ class MainWindow(InspectorMixin, QMainWindow):
             "tiny_area": self.bot.outline_tiny_area,
             "similar_color": self.bot.outline_similar_color,
             "step_threshold": self.bot.outline_step_threshold,
+            "fill_precision": self.bot.fill_precision,
             "sketch_edge_source": self.bot.sketch_edge_source,
             "sketch_smoothing": self.bot.sketch_smoothing,
             "sketch_join_distance": self.bot.sketch_join_distance,
@@ -799,7 +885,7 @@ class MainWindow(InspectorMixin, QMainWindow):
             return
         if not self._preview_usable():
             if not self._initializing:
-                self._preview_meta.setText("Set up the canvas and palette first")
+                self._preview_meta.setText(tr("Set up the canvas and palette first"))
             return
         if immediate:
             self._preview_timer.stop()
@@ -815,8 +901,10 @@ class MainWindow(InspectorMixin, QMainWindow):
             return
         self._preview_generation += 1
         generation = self._preview_generation
+        self._preview_cancel.set()
+        self._preview_cancel = threading.Event()
         self._set_preview_busy(True)
-        self._preview_meta.setText("Updating\u2026")
+        self._preview_meta.setText(tr("Updating\u2026"))
         task = PlanPreviewTask(
             generation,
             self._imname,
@@ -827,6 +915,7 @@ class MainWindow(InspectorMixin, QMainWindow):
             self.draw_options,
             self._mode,
             self._plan_kwargs(),
+            cancel=self._preview_cancel,
         )
         task.signals.ready.connect(self._on_preview_ready)
         task.signals.failed.connect(self._on_preview_failed)
@@ -847,7 +936,7 @@ class MainWindow(InspectorMixin, QMainWindow):
             return
         self._set_preview_busy(False)
         self._preview.set_pixmap(QPixmap.fromImage(qimage))
-        self._preview_meta.setText(f"Preview result \u00b7 {meta}")
+        self._preview_meta.setText(tr("Preview result \u00b7 {meta}", meta=meta))
 
     def _on_preview_failed(self, generation: int, message: str) -> None:
         if (
@@ -856,7 +945,9 @@ class MainWindow(InspectorMixin, QMainWindow):
         ):
             return
         self._set_preview_busy(False)
-        self._preview_meta.setText(f"Preview failed: {message}")
+        self._preview_meta.setText(
+            tr("Preview failed: {message}", message=message)
+        )
 
     def _sync_view_visibility(self) -> None:
         """Show the source and/or result panes for the current view."""
@@ -935,13 +1026,17 @@ class MainWindow(InspectorMixin, QMainWindow):
         self._setup_reason.setWordWrap(True)
         layout.addWidget(self._setup_reason, 1)
 
-        self._auto_btn = PaperButton("Find the canvas")
-        self._auto_btn.setToolTip("Find the canvas and palette from a screenshot")
+        self._auto_btn = PaperButton(tr("Find the canvas"))
+        self._auto_btn.setToolTip(
+            tr("Find the canvas and palette from a screenshot")
+        )
         self._auto_btn.clicked.connect(self.auto_detect)
         layout.addWidget(self._auto_btn)
 
-        self._teach_btn = PaperButton("Pick the regions")
-        self._teach_btn.setToolTip("Click the canvas and palette corners yourself")
+        self._teach_btn = PaperButton(tr("Pick the regions"))
+        self._teach_btn.setToolTip(
+            tr("Click the canvas and palette corners yourself")
+        )
         self._teach_btn.clicked.connect(self.open_setup)
         layout.addWidget(self._teach_btn)
 
@@ -972,11 +1067,11 @@ class MainWindow(InspectorMixin, QMainWindow):
         canvas = getattr(self.bot, "_canvas", None)
         palette = getattr(self.bot, "_palette", None)
         if canvas is None or palette is None or len(palette.colors) <= 1:
-            reason = "Pyaint doesn't know where your canvas is yet."
+            reason = tr("Pyaint doesn't know where your canvas is yet.")
         elif not self._has_image():
-            reason = "No image yet — drop one here, or search above."
+            reason = tr("No image yet — drop or paste one here, or search above.")
         else:
-            reason = "Set up. Start drawing, or review the regions first."
+            reason = tr("Set up. Start drawing, or review the regions first.")
         self._setup_reason.setText(reason)
 
     def _position_overlays(self) -> None:
@@ -1042,7 +1137,7 @@ class MainWindow(InspectorMixin, QMainWindow):
         layout.addWidget(self._guide, 1)
         self._update_guide()
 
-        self._btn_start = PaperButton("Start drawing", primary=True)
+        self._btn_start = PaperButton(tr("Start drawing"), primary=True)
         self._btn_start.setObjectName("Primary")
         self._btn_start.setIcon(icon("play", self.tokens["accent_fg"], 16))
         self._btn_start.setIconSize(QSize(16, 16))
@@ -1070,7 +1165,11 @@ class MainWindow(InspectorMixin, QMainWindow):
         if self._recipe_issues:
             names = ", ".join(rid for rid, _ in self._recipe_issues)
             self._notice.show_notice(
-                f"{len(self._recipe_issues)} recipe(s) could not be fully loaded: {names}",
+                tr(
+                    "{count} recipe(s) could not be fully loaded: {names}",
+                    count=len(self._recipe_issues),
+                    names=names,
+                ),
                 "warning",
             )
 
@@ -1108,13 +1207,18 @@ class MainWindow(InspectorMixin, QMainWindow):
         self._refresh_detection_status()
         self._sync_env_ui()
         if self._environment_ready():
-            self._notice.show_notice(f"Switched to {recipe.name}.", "success")
+            self._notice.show_notice(
+                tr("Switched to {target}.", target=recipe.name), "success"
+            )
             self._set_status(f"Target set to {recipe.name}.")
         else:
             self._notice.show_notice(
-                f'"{recipe.name}" is not set up yet \u2014 find its canvas and palette.',
+                tr(
+                    '"{target}" is not set up yet \u2014 find its canvas and palette.',
+                    target=recipe.name,
+                ),
                 "warning",
-                "Find the canvas" if recipe.detection else "Pick the regions",
+                tr("Find the canvas") if recipe.detection else tr("Pick the regions"),
                 self.auto_detect if recipe.detection else self.open_setup,
             )
             self._set_status(f"Target set to {recipe.name} \u2014 setup needed.")
@@ -1220,6 +1324,9 @@ class MainWindow(InspectorMixin, QMainWindow):
         self.bot.outline_step_threshold = float(
             settings.get("outline_step_threshold", 10.0)
         )
+        self.bot.fill_precision = int(
+            settings.get("fill_precision", planner.FILL_PRECISION_DEFAULT)
+        )
         self.bot.sketch_edge_source = str(
             settings.get("sketch_edge_source", Bot.EDGE_EDGEDRAWING)
         )
@@ -1279,6 +1386,11 @@ class MainWindow(InspectorMixin, QMainWindow):
         index = self._theme_combo.findData(self._theme_mode)
         self._theme_combo.setCurrentIndex(index if index >= 0 else 0)
         self._theme_combo.blockSignals(False)
+
+        self._lang_combo.blockSignals(True)
+        index = self._lang_combo.findData(self._language)
+        self._lang_combo.setCurrentIndex(index if index >= 0 else 0)
+        self._lang_combo.blockSignals(False)
 
         if not settings:
             # First run: start from the Cartoon preset rather than a wall of
@@ -1378,6 +1490,7 @@ class MainWindow(InspectorMixin, QMainWindow):
             "outline_tiny_area": int(self.bot.outline_tiny_area),
             "outline_similar_color": float(self.bot.outline_similar_color),
             "outline_step_threshold": float(self.bot.outline_step_threshold),
+            "fill_precision": int(self.bot.fill_precision),
             "sketch_edge_source": str(self.bot.sketch_edge_source),
             "sketch_smoothing": float(self.bot.sketch_smoothing),
             "sketch_join_distance": float(self.bot.sketch_join_distance),
@@ -1439,6 +1552,10 @@ class MainWindow(InspectorMixin, QMainWindow):
         if "outline_step_threshold" in data:
             self.bot.outline_step_threshold = max(
                 0.0, float(data["outline_step_threshold"])
+            )
+        if "fill_precision" in data:
+            self.bot.fill_precision = max(
+                0, min(100, int(data["fill_precision"]))
             )
         if "sketch_edge_source" in data:
             self.bot.sketch_edge_source = str(data["sketch_edge_source"])
@@ -1504,6 +1621,7 @@ class MainWindow(InspectorMixin, QMainWindow):
         settings["outline_tiny_area"] = int(self.bot.outline_tiny_area)
         settings["outline_similar_color"] = float(self.bot.outline_similar_color)
         settings["outline_step_threshold"] = float(self.bot.outline_step_threshold)
+        settings["fill_precision"] = int(self.bot.fill_precision)
         settings["sketch_edge_source"] = str(self.bot.sketch_edge_source)
         settings["sketch_smoothing"] = float(self.bot.sketch_smoothing)
         settings["sketch_join_distance"] = float(self.bot.sketch_join_distance)
@@ -1530,6 +1648,7 @@ class MainWindow(InspectorMixin, QMainWindow):
         self.tools["preview_view"] = self._preview_view
         self.tools["color_metric"] = self.bot.color_metric
         self.tools["theme"] = self._theme_mode
+        self.tools["language"] = self._language
         self.tools["image_search_provider"] = self._provider
         if self._last_url:
             self.tools["last_image_url"] = self._last_url
@@ -1541,35 +1660,52 @@ class MainWindow(InspectorMixin, QMainWindow):
         payload = pyaint_config.build_payload(self.tools, self.profile)
         if not pyaint_config.save_config(self._config_path, payload):
             log.info(f"Failed to save config to {self._config_path}")
+            config_name = os.path.basename(self._config_path)
             self._notice.show_notice(
-                f"Could not save settings to {os.path.basename(self._config_path)} "
-                "\u2014 changes will be lost on exit.",
+                tr(
+                    "Could not save settings to {config_name} \u2014 changes will "
+                    "be lost on exit.",
+                    config_name=config_name,
+                ),
                 "error",
             )
 
     # ------------------------------------------------------------------
     # Widget <-> state sync
     # ------------------------------------------------------------------
-    _MODE_GUIDE = {
-        Bot.LAYERED: (
-            "Layered paints each colour as smooth runs and lets later colours "
-            "cover the joins, so you get fewer, cleaner strokes."
-        ),
-        Bot.SLOTTED: (
-            "Slotted draws every run exactly, with no overdraw \u2014 precise, "
-            "but more strokes to watch."
-        ),
-        Bot.OUTLINE: (
-            "Outline traces the outlines of colour regions \u2014 it suits "
-            "drawings and flat art. Pick a Look, then press Start drawing. "
-            "Open Drawing only if the lines need it."
-        ),
-        Bot.SKETCH: (
-            "Edge tracing turns the image's edges into black line art. Pick "
-            "Cartoon for flat art or Realistic for photos, then tune only if "
-            "the result needs it."
-        ),
-    }
+    def _mode_guide(self, mode: str) -> str:
+        """The guide note for a mode; empty for a retired one."""
+        if mode == Bot.LAYERED:
+            return tr(
+                "Layered paints each colour as smooth runs and lets later colours "
+                "cover the joins, so you get fewer, cleaner strokes."
+            )
+        if mode == Bot.SLOTTED:
+            return tr(
+                "Slotted draws every run exactly, with no overdraw \u2014 precise, "
+                "but more strokes to watch."
+            )
+        if mode == Bot.OUTLINE:
+            return tr(
+                "Outline traces the outlines of colour regions \u2014 it suits "
+                "drawings and flat art. Pick a Look, then press Start drawing. "
+                "Open Drawing only if the lines need it."
+            )
+        if mode == Bot.SKETCH:
+            return tr(
+                "Edge tracing turns the image's edges into black line art. Pick "
+                "Cartoon for flat art or Realistic for photos, then tune only if "
+                "the result needs it."
+            )
+        if mode == Bot.OUTLINE_FILL:
+            return tr(
+                "Edge tracing with fill draws closed black contours where the "
+                "colour changes, then fills each region with the bucket. Set a "
+                "thin brush (1-3 px) in the target app; a thicker brush covers "
+                "the bucket points. Teach the bucket and pencil in Setup, and "
+                "lower Precision if shading creates too many regions."
+            )
+        return ""
 
     def _refresh_drawing_widgets(self) -> None:
         for field, value in zip(self._setters, self.bot.settings):
@@ -1582,6 +1718,7 @@ class MainWindow(InspectorMixin, QMainWindow):
         self._outline_step_threshold.set_value(
             float(self.bot.outline_step_threshold)
         )
+        self._fill_precision.set_value(int(self.bot.fill_precision))
         source_index = self._sketch_source.findData(self.bot.sketch_edge_source)
         self._sketch_source.blockSignals(True)
         self._sketch_source.setCurrentIndex(
@@ -1626,10 +1763,14 @@ class MainWindow(InspectorMixin, QMainWindow):
         runs = self._mode in (Bot.LAYERED, Bot.SLOTTED)
         outline = self._mode == Bot.OUTLINE
         sketch = self._mode == Bot.SKETCH
+        fill = self._mode == Bot.OUTLINE_FILL
         self._runs_controls.setVisible(runs)
         self._outline_controls.setVisible(outline)
         self._sketch_controls.setVisible(sketch)
-        self._continuous_controls.setVisible(outline or sketch)
+        self._fill_controls.setVisible(fill)
+        self._continuous_controls.setVisible(outline or sketch or fill)
+        if getattr(self, "_look_box", None) is not None:
+            self._look_box.setVisible(not fill)
         self._update_guide()
         if getattr(self, "_mode_rail", None) is not None:
             self._mode_rail.set_mode(self._mode)
@@ -1710,13 +1851,13 @@ class MainWindow(InspectorMixin, QMainWindow):
         palette = self.profile.palette_rect()
         parts = []
         if canvas:
-            parts.append(f"canvas {canvas}")
+            parts.append(tr("canvas {box}", box=canvas))
         if palette:
-            parts.append(f"palette {palette}")
+            parts.append(tr("palette {box}", box=palette))
         self._detection_label.setText(
-            "Detected: " + "; ".join(parts)
+            tr("Detected: {regions}", regions="; ".join(parts))
             if parts
-            else "Pyaint doesn't know where your canvas is yet."
+            else tr("Pyaint doesn't know where your canvas is yet.")
         )
         self._refresh_readiness()
 
@@ -1753,20 +1894,24 @@ class MainWindow(InspectorMixin, QMainWindow):
     def _detection_checklist(detection) -> str:
         lines = []
         if getattr(detection, "canvas", None):
-            lines.append(f"✓ Canvas {detection.canvas}")
+            lines.append(tr("✓ Canvas {box}", box=detection.canvas))
         else:
-            lines.append("✗ Canvas not found")
+            lines.append(tr("✗ Canvas not found"))
         if (
             getattr(detection, "palette", None)
             and detection.palette_rows
             and detection.palette_cols
         ):
             lines.append(
-                f"✓ Palette {detection.palette_rows}×{detection.palette_cols} {detection.palette}"
-                " — dots mark sampled centres"
+                tr(
+                    "✓ Palette {rows}×{cols} {box} — dots mark sampled centres",
+                    rows=detection.palette_rows,
+                    cols=detection.palette_cols,
+                    box=detection.palette,
+                )
             )
         else:
-            lines.append("✗ Palette not found")
+            lines.append(tr("✗ Palette not found"))
         return "\n".join(lines)
 
     # ------------------------------------------------------------------
@@ -1805,6 +1950,14 @@ class MainWindow(InspectorMixin, QMainWindow):
         self.bot.outline_step_threshold = max(
             0.0, float(self._outline_step_threshold.value())
         )
+        self._store_drawing_settings()
+        self._save_config()
+        self._schedule_preview()
+
+    def _on_fill_settings_changed(self, value: float = 0.0) -> None:
+        if self._initializing:
+            return
+        self.bot.fill_precision = max(0, min(100, int(round(float(value)))))
         self._store_drawing_settings()
         self._save_config()
         self._schedule_preview()
@@ -1889,6 +2042,45 @@ class MainWindow(InspectorMixin, QMainWindow):
         self._apply_theme()
         self._save_config()
 
+    def _on_language_changed(self, _index: int) -> None:
+        """Save the chosen language and offer to restart right away."""
+        if self._initializing:
+            return
+        code = self._lang_combo.currentData()
+        if not code or code == self._language:
+            return
+        if self._busy:
+            self._sync_language_combo()
+            self._notice.show_notice(
+                tr("Finish or stop the current run before changing the language."),
+                "warning",
+            )
+            return
+        self._language = code
+        i18n.set_language(code)
+        self._save_config()
+        answer = QMessageBox.question(
+            self,
+            tr("Language"),
+            tr("Restart Pyaint to apply the new language?"),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self._restarting = True
+            self.close()
+            _relaunch()
+            return
+        self._notice.show_notice(
+            tr("Language saved. It will apply the next time Pyaint starts."),
+            "success",
+        )
+
+    def _sync_language_combo(self) -> None:
+        index = self._lang_combo.findData(self._language)
+        self._lang_combo.blockSignals(True)
+        self._lang_combo.setCurrentIndex(index if index >= 0 else 0)
+        self._lang_combo.blockSignals(False)
+
     def _on_system_scheme_changed(self, _scheme) -> None:
         if self._theme_mode == "auto":
             self._apply_theme()
@@ -1949,7 +2141,9 @@ class MainWindow(InspectorMixin, QMainWindow):
                 log.info(f"[{name}] error: {exc}")
                 traceback.print_exc()
                 self._last_error = (name, str(exc))
-                self.signals.status.emit(f"{name} failed: {exc}")
+                self.signals.status.emit(
+                    tr("{name} failed: {message}", name=name, message=exc)
+                )
             finally:
                 self.signals.finished.emit(name)
 
@@ -1968,7 +2162,9 @@ class MainWindow(InspectorMixin, QMainWindow):
         self._last_error = None
         if error:
             name, message = error
-            self._notice.show_notice(f"{name} failed: {message}", "error")
+            self._notice.show_notice(
+                tr("{name} failed: {message}", name=name, message=message), "error"
+            )
 
     def _ready_countdown(self, name=None, seconds: int = 3) -> None:
         """Explain the pre-draw pause instead of sleeping silently."""
@@ -1976,7 +2172,11 @@ class MainWindow(InspectorMixin, QMainWindow):
             name = get_recipe(self.profile.target).name
         for remaining in range(int(seconds), 0, -1):
             self.signals.message.emit(
-                f"Switch to {name} — drawing starts in {remaining}…"
+                tr(
+                    "Switch to {name} — drawing starts in {remaining}…",
+                    name=name,
+                    remaining=remaining,
+                )
             )
             time.sleep(1)
 
@@ -2018,10 +2218,10 @@ class MainWindow(InspectorMixin, QMainWindow):
             return
         self._imname = ""
         self._source_view.set_placeholder(
-            "Drag an image here, or use the field above."
+            tr("Drag or paste an image here, or use the field above.")
         )
-        self._preview.set_placeholder("The planned strokes appear here.")
-        self._preview_meta.setText("No image")
+        self._preview.set_placeholder(tr("The planned strokes appear here."))
+        self._preview_meta.setText(tr("No image"))
         self._update_compare_available()
         self._image_stack.setCurrentWidget(self._preview_page)
 
@@ -2061,7 +2261,7 @@ class MainWindow(InspectorMixin, QMainWindow):
             return
         if text.lower().startswith(("http://", "https://")):
             self._start_task(
-                "Download image",
+                tr("Download image"),
                 lambda: self._download_and_show(text),
                 interruptible=False,
             )
@@ -2092,10 +2292,22 @@ class MainWindow(InspectorMixin, QMainWindow):
         self._pending_source = None
         self._gallery.clear()
         provider_name = image_search.provider_name(self._provider)
-        self._image_message.setText(f'Searching {provider_name} for "{query}"…')
+        self._image_message.setText(
+            tr(
+                'Searching {provider} for "{query}"…',
+                provider=provider_name,
+                query=query,
+            )
+        )
         self._image_stack.setCurrentWidget(self._image_message)
         self._back_btn.setVisible(False)
-        self._image_info.setText(f'Searching {provider_name} for "{query}"…')
+        self._image_info.setText(
+            tr(
+                'Searching {provider} for "{query}"…',
+                provider=provider_name,
+                query=query,
+            )
+        )
         self._request_search_page(None)
 
     def _on_provider_changed(self, _index: int) -> None:
@@ -2129,29 +2341,42 @@ class MainWindow(InspectorMixin, QMainWindow):
             self._gallery.add_candidates(page.candidates)
             self._image_stack.setCurrentWidget(self._gallery)
             self._back_btn.setVisible(False)
+            count = self._gallery.count()
             self._image_info.setText(
-                f"{self._gallery.count()} results — press Enter to use the first, "
-                "or click one."
+                tr(
+                    "{count} results — press Enter to use the first, or click one.",
+                    count=count,
+                )
             )
             self._start_thumbnails(page.candidates)
         elif self._gallery.count() == 0:
             provider_name = image_search.provider_name(self._provider)
             self._image_message.setText(
-                f'No images found for "{self._search_query}" on {provider_name}.\n'
-                "Try different words, or switch the search source above."
+                tr(
+                    'No images found for "{query}" on {provider}.\n'
+                    "Try different words, or switch the search source above.",
+                    query=self._search_query,
+                    provider=provider_name,
+                )
             )
             self._image_stack.setCurrentWidget(self._image_message)
             self._image_info.setText(
-                f'No images found for "{self._search_query}" on {provider_name}.'
+                tr(
+                    'No images found for "{query}" on {provider}.',
+                    query=self._search_query,
+                    provider=provider_name,
+                )
             )
 
     def _on_search_failed(self, generation: int, message: str) -> None:
         if generation != self._search_generation:
             return
         self._search_loading = False
-        self._image_message.setText(f"Image search failed: {message}")
+        self._image_message.setText(
+            tr("Image search failed: {message}", message=message)
+        )
         self._image_stack.setCurrentWidget(self._image_message)
-        self._image_info.setText(f"Image search failed: {message}")
+        self._image_info.setText(tr("Image search failed: {message}", message=message))
 
     def _load_more_results(self) -> None:
         if self._search_loading or not self._search_continue:
@@ -2179,7 +2404,7 @@ class MainWindow(InspectorMixin, QMainWindow):
 
     def _on_candidate_selected(self, candidate) -> None:
         self._start_task(
-            "Download image",
+            tr("Download image"),
             lambda: self._commit_candidate(candidate),
             interruptible=False,
         )
@@ -2240,9 +2465,9 @@ class MainWindow(InspectorMixin, QMainWindow):
     def _open_file(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
             self,
-            "Open image",
+            tr("Open image"),
             paths.PROJECT_ROOT,
-            "Images (*.png *.jpg *.jpeg *.bmp *.gif *.webp);;All files (*)",
+            tr("Images (*.png *.jpg *.jpeg *.bmp *.gif *.webp);;All files (*)"),
         )
         if path:
             self._load_local_path(path)
@@ -2341,6 +2566,32 @@ class MainWindow(InspectorMixin, QMainWindow):
             return
         self._set_status("That drop did not contain an image.")
 
+    def _paste_image(self) -> bool:
+        """Load an image pasted from the clipboard (Ctrl+V).
+
+        A copied screenshot or browser image arrives as a ``QImage``; a copied
+        file arrives as a local URL. Both go through the same load paths as a
+        drop, so the source pane, the remembered image and the config update
+        as usual. A clipboard with only text returns ``False`` so the focused
+        field keeps its normal paste behaviour.
+        """
+        application = QApplication.instance()
+        if application is None:
+            return False
+        mime = application.clipboard().mimeData()
+        if mime is None:
+            return False
+        path = local_path_from_mime(mime)
+        if path:
+            self._load_local_path(path)
+            return True
+        raw = raw_image_from_mime(mime)
+        if raw is not None:
+            self._pending_source = (tr("Pasted image"), "")
+            self._load_dropped_bytes(raw)
+            return True
+        return False
+
     def _load_dropped_url(self, url: str) -> None:
         """Load an http(s) or ``data:`` image URL dropped onto the window."""
         if url.startswith("data:image/"):
@@ -2354,7 +2605,7 @@ class MainWindow(InspectorMixin, QMainWindow):
         url = _unwrap_image_redirect(url)
         self._url_edit.setText(url)
         self._start_task(
-            "Download image",
+            tr("Download image"),
             lambda: self._download_and_show(url),
             interruptible=False,
         )
@@ -2380,9 +2631,9 @@ class MainWindow(InspectorMixin, QMainWindow):
         recipe = get_recipe(self.profile.target)
         if not recipe.detection:
             self._notice.show_notice(
-                f'No auto-detection is configured for "{recipe.name}".',
+                tr('No auto-detection is configured for "{target}".', target=recipe.name),
                 "info",
-                "Set up",
+                tr("Set up"),
                 self.open_setup,
             )
             return
@@ -2430,7 +2681,9 @@ class MainWindow(InspectorMixin, QMainWindow):
             self.showNormal()
             self.raise_()
             self.activateWindow()
-            QMessageBox.critical(self, self.title, f"Find the canvas failed: {exc}")
+            QMessageBox.critical(
+                self, self.title, tr("Find the canvas failed: {error}", error=exc)
+            )
         finally:
             self._detecting = False
             self._set_running(False)
@@ -2443,7 +2696,7 @@ class MainWindow(InspectorMixin, QMainWindow):
         if screen is None:
             self.showNormal()
             self._notice.show_notice(
-                "Could not open the detection review overlay.", "error"
+                tr("Could not open the detection review overlay."), "error"
             )
             return
         summary = self._detection_checklist(detection)
@@ -2484,10 +2737,13 @@ class MainWindow(InspectorMixin, QMainWindow):
 
         if palette_found and palette is not None and len(palette.colors) <= 1:
             self._notice.show_notice(
-                "The palette sampled as a single colour — the target app may have "
-                "been covered. Run Find the canvas with the app in front, or pick the regions.",
+                tr(
+                    "The palette sampled as a single colour — the target app may "
+                    "have been covered. Run Find the canvas with the app in front, "
+                    "or pick the regions."
+                ),
                 "error",
-                "Find the canvas",
+                tr("Find the canvas"),
                 self.auto_detect,
             )
         elif palette_expected and not palette_found:
@@ -2496,57 +2752,69 @@ class MainWindow(InspectorMixin, QMainWindow):
             # mistaken for a silent success or a lost setup.
             if palette is not None:
                 message = (
-                    "Canvas detected, but the palette couldn't be found — keeping "
-                    "the palette you picked. Run Find the canvas with the app in front, or "
-                    "pick the regions again to update it."
+                    tr(
+                        "Canvas detected, but the palette couldn't be found — keeping "
+                        "the palette you picked. Run Find the canvas with the app in front, or "
+                        "pick the regions again to update it."
+                    )
                     if canvas_found
-                    else "Find the canvas couldn't find the palette — keeping the "
-                    "palette you picked. Run Find the canvas with the target app in front, or "
-                    "pick the regions again to update it."
+                    else tr(
+                        "Find the canvas couldn't find the palette — keeping the "
+                        "palette you picked. Run Find the canvas with the target app in front, or "
+                        "pick the regions again to update it."
+                    )
                 )
                 self._notice.show_notice(
-                    message, "warning", "Find the canvas", self.auto_detect
+                    message, "warning", tr("Find the canvas"), self.auto_detect
                 )
             else:
                 message = (
-                    "Canvas detected, but the palette couldn't be found. Re-run "
-                    "Find the canvas with the target app in front, or pick the regions."
+                    tr(
+                        "Canvas detected, but the palette couldn't be found. Re-run "
+                        "Find the canvas with the target app in front, or pick the regions."
+                    )
                     if canvas_found
-                    else "Find the canvas didn't find a canvas or palette. Re-run with "
-                    "the target app maximized and in front, or pick the regions."
+                    else tr(
+                        "Find the canvas didn't find a canvas or palette. Re-run with "
+                        "the target app maximized and in front, or pick the regions."
+                    )
                 )
                 self._notice.show_notice(
-                    message, "error", "Find the canvas", self.auto_detect
+                    message, "error", tr("Find the canvas"), self.auto_detect
                 )
         elif canvas_expected and not canvas_found:
             if self.profile.canvas_rect() is not None:
                 self._notice.show_notice(
-                    "Palette detected, but the canvas couldn't be found — keeping "
-                    "the canvas you picked. Run Find the canvas with a blank canvas in front, "
-                    "or pick the regions again to update it.",
+                    tr(
+                        "Palette detected, but the canvas couldn't be found — keeping "
+                        "the canvas you picked. Run Find the canvas with a blank canvas in front, "
+                        "or pick the regions again to update it."
+                    ),
                     "warning",
-                    "Find the canvas",
+                    tr("Find the canvas"),
                     self.auto_detect,
                 )
             else:
                 self._notice.show_notice(
-                    "Palette detected, but the canvas couldn't be found. Re-run "
-                    "Find the canvas with a blank canvas in front, or pick the regions.",
+                    tr(
+                        "Palette detected, but the canvas couldn't be found. Re-run "
+                        "Find the canvas with a blank canvas in front, or pick the regions."
+                    ),
                     "error",
-                    "Find the canvas",
+                    tr("Find the canvas"),
                     self.auto_detect,
                 )
         elif palette_found and canvas_found:
-            self._notice.show_notice("Canvas and palette detected.", "success")
+            self._notice.show_notice(tr("Canvas and palette detected."), "success")
         elif palette_found:
-            self._notice.show_notice("Palette detected.", "success")
+            self._notice.show_notice(tr("Palette detected."), "success")
         elif canvas_found:
-            self._notice.show_notice("Canvas detected.", "success")
+            self._notice.show_notice(tr("Canvas detected."), "success")
         else:
             self._notice.show_notice(
-                "Find the canvas didn't find a canvas or palette.",
+                tr("Find the canvas didn't find a canvas or palette."),
                 "error",
-                "Find the canvas",
+                tr("Find the canvas"),
                 self.auto_detect,
             )
         self._set_status(f"Find the canvas applied ({', '.join(applied) or 'nothing'}).")
@@ -2625,12 +2893,17 @@ class MainWindow(InspectorMixin, QMainWindow):
     def _require_image(self) -> bool:
         if not self._has_image():
             self._notice.show_notice(
-                "Load an image first.", "warning", "Choose image", self._open_file
+                tr("Load an image first."),
+                "warning",
+                tr("Choose image"),
+                self._open_file,
             )
             return False
         return True
 
     def _resolve_cmap(self):
+        # A cache hit skips process(), so record the mode the plan belongs to.
+        self.bot.draw_mode = self._mode
         has_cache, cache_file = self.bot.get_cached_status(
             self._imname, flags=self.draw_options, mode=self._mode
         )
@@ -2643,7 +2916,7 @@ class MainWindow(InspectorMixin, QMainWindow):
     def _on_precompute(self) -> None:
         if not self._require_image():
             return
-        self._start_task("Saving the plan", self._precompute_work, interruptible=False)
+        self._start_task(tr("Saving the plan"), self._precompute_work, interruptible=False)
 
     def _precompute_work(self) -> None:
         cache_file = self.bot.precompute(
@@ -2652,16 +2925,19 @@ class MainWindow(InspectorMixin, QMainWindow):
         data = self.bot.load_cached(cache_file)
         if data:
             eta = self.bot.estimate_drawing_time(data["cmap"])
-            self.signals.status.emit(f"Cached — estimated drawing time {eta}.")
+            self.signals.status.emit(
+                tr("Cached — estimated drawing time {eta}.", eta=eta)
+            )
         else:
-            self.signals.status.emit("Cached the stroke map.")
+            self.signals.status.emit(tr("Cached the stroke map."))
 
     def _on_test_draw(self) -> None:
         if not self._require_image():
             return
-        self._start_task("Test draw", self._test_draw_work, minimize=True, overlay=True)
+        self._start_task(tr("Test draw"), self._test_draw_work, minimize=True, overlay=True)
 
     def _test_draw_work(self) -> None:
+        self._preview_cancel.set()
         cmap = self._resolve_cmap()
         total = sum(len(lines) for lines in cmap.values())
         self.bot.terminate = False
@@ -2674,7 +2950,9 @@ class MainWindow(InspectorMixin, QMainWindow):
             "current_color": None,
             "was_paused": False,
         }
-        self.signals.status.emit(f"Test drawing {min(20, total)} lines.")
+        self.signals.status.emit(
+            tr("Test drawing {lines} lines.", lines=min(20, total))
+        )
         self._ready_countdown(seconds=2)
         result = self.bot.test_draw(cmap, max_lines=min(20, total))
         self.signals.status.emit(
@@ -2684,11 +2962,14 @@ class MainWindow(InspectorMixin, QMainWindow):
     def _on_simple_test(self) -> None:
         if getattr(self.bot, "_canvas", None) is None:
             self._notice.show_notice(
-                "Canvas not set yet.", "warning", "Find the canvas", self._on_fix
+                tr("Canvas not set yet."),
+                "warning",
+                tr("Find the canvas"),
+                self._on_fix,
             )
             return
         self._start_task(
-            "Brush test", self.bot.simple_test_draw, minimize=True, interruptible=False
+            tr("Brush test"), self.bot.simple_test_draw, minimize=True, interruptible=False
         )
 
     # ------------------------------------------------------------------
@@ -2708,6 +2989,16 @@ class MainWindow(InspectorMixin, QMainWindow):
             issues.append(
                 ("palette has only one colour", "Find the canvas", self.auto_detect)
             )
+        if self._mode == Bot.OUTLINE_FILL:
+            bucket = self.profile.get("Paint Bucket", {})
+            if not (bucket.get("enabled") and bucket.get("coords")):
+                issues.append(
+                    (
+                        tr("paint bucket not set"),
+                        tr("Set up"),
+                        self.open_setup,
+                    )
+                )
         return issues
 
     def _on_fix(self) -> None:
@@ -2723,18 +3014,27 @@ class MainWindow(InspectorMixin, QMainWindow):
             summary = ", ".join(reason for reason, _, _ in issues)
             _, action_text, action = issues[0]
             self._notice.show_notice(
-                f"Not ready to draw — {summary}.", "warning", action_text, action
+                tr("Not ready to draw — {summary}.", summary=summary),
+                "warning",
+                action_text,
+                action,
             )
             return
         self._notice.clear()
-        self._start_task("Drawing", self._draw_work, minimize=True, overlay=True)
+        self._start_task(tr("Drawing"), self._draw_work, minimize=True, overlay=True)
 
     def _draw_work(self) -> None:
+        self._preview_cancel.set()
         start = time.time()
         cmap = self._resolve_cmap()
+        actions = sum(len(strokes) for strokes in cmap.values())
+        log.info(
+            f"[Draw] plan ready in {time.time() - start:.2f}s "
+            f"({actions} strokes/fills)"
+        )
         eta = self.bot.estimate_drawing_time(cmap)
         self._ready_countdown()
-        self.signals.status.emit(f"Drawing — estimated {eta}.")
+        self.signals.status.emit(tr("Drawing — estimated {eta}.", eta=eta))
         self.bot.terminate = False
         self.bot.paused = False
         self.bot.drawing = False
@@ -2749,11 +3049,13 @@ class MainWindow(InspectorMixin, QMainWindow):
         elapsed = time.time() - start
         actual = self.bot._format_time(elapsed)
         if result == "success":
-            self.signals.status.emit(f"Finished — {actual} (estimated {eta}).")
+            self.signals.status.emit(
+                tr("Finished — {actual} (estimated {eta}).", actual=actual, eta=eta)
+            )
         elif result == "terminated":
-            self.signals.status.emit(f"Stopped — {actual}.")
+            self.signals.status.emit(tr("Stopped — {actual}.", actual=actual))
         else:
-            self.signals.status.emit(f"Drawing result: {result}.")
+            self.signals.status.emit(tr("Drawing result: {result}.", result=result))
         self.bot.terminate = False
 
     # ------------------------------------------------------------------
@@ -2764,15 +3066,20 @@ class MainWindow(InspectorMixin, QMainWindow):
 
         if getattr(self.bot, "_canvas", None) is None:
             self._notice.show_notice(
-                "Canvas not set yet.", "warning", "Find the canvas", self._on_fix
+                tr("Canvas not set yet."),
+                "warning",
+                tr("Find the canvas"),
+                self._on_fix,
             )
             return
         try:
             result = pick_points(
-                self, 2, "Click the UPPER-LEFT then LOWER-RIGHT corner of the region."
+                self, 2, tr("Drag a box around the region.")
             )
         except Exception as exc:  # noqa: BLE001
-            QMessageBox.critical(self, self.title, f"Region pick failed: {exc}")
+            QMessageBox.critical(
+                self, self.title, tr("Region pick failed: {error}", error=exc)
+            )
             return
         if not result or len(result.points) < 2:
             self._set_status("Region selection cancelled.")
@@ -2781,18 +3088,27 @@ class MainWindow(InspectorMixin, QMainWindow):
         box = (min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2))
         self._redraw_region = box
         self._region_label.setText(
-            f"Region: ({box[0]}, {box[1]}) → ({box[2]}, {box[3]})"
+            tr(
+                "Region: ({x1}, {y1}) → ({x2}, {y2})",
+                x1=box[0],
+                y1=box[1],
+                x2=box[2],
+                y2=box[3],
+            )
         )
         self._set_status("Region selected. Click 'Draw region'.")
 
     def _on_draw_region(self) -> None:
         if self._redraw_region is None:
             self._notice.show_notice(
-                "Pick a region first.", "warning", "Pick region", self.pick_region
+                tr("Pick a region first."),
+                "warning",
+                tr("Pick region"),
+                self.pick_region,
             )
             return
         self._start_task(
-            "Region redraw", self._redraw_work, minimize=True, overlay=True
+            tr("Region redraw"), self._redraw_work, minimize=True, overlay=True
         )
 
     def _redraw_work(self) -> None:
@@ -2807,10 +3123,12 @@ class MainWindow(InspectorMixin, QMainWindow):
             canvas_target=target,
         )
         if not cmap:
-            self.signals.status.emit("No drawable content in the selected region.")
+            self.signals.status.emit(
+                tr("No drawable content in the selected region.")
+            )
             return
         self._ready_countdown()
-        self.signals.status.emit("Redrawing region…")
+        self.signals.status.emit(tr("Redrawing region…"))
         self.bot.terminate = False
         self.bot.paused = False
         self.bot.drawing = False
@@ -2822,7 +3140,7 @@ class MainWindow(InspectorMixin, QMainWindow):
             "was_paused": False,
         }
         result = self.bot.draw(cmap)
-        self.signals.status.emit(f"Region redraw: {result}.")
+        self.signals.status.emit(tr("Region redraw: {result}.", result=result))
         self.bot.terminate = False
 
     def _canvas_to_image_region(self, canvas_region):
@@ -2880,9 +3198,11 @@ class MainWindow(InspectorMixin, QMainWindow):
         answer = QMessageBox.question(
             self,
             self.title,
-            "Reset everything to defaults?\n\nThis deletes config.json and all "
-            "taught canvas/palette/tool positions, clears the cached stroke "
-            "maps, and resets every preference. This cannot be undone.",
+            tr(
+                "Reset everything to defaults?\n\nThis deletes config.json and all "
+                "taught canvas/palette/tool positions, clears the cached stroke "
+                "maps, and resets every preference. This cannot be undone."
+            ),
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
@@ -2920,7 +3240,7 @@ class MainWindow(InspectorMixin, QMainWindow):
         self._refresh_readiness()
         self._refresh_detection_status()
         self._notice.show_notice(
-            "Everything was reset to defaults.", "success"
+            tr("Everything was reset to defaults."), "success"
         )
         self._set_status("Settings reset to defaults.")
 
@@ -2938,12 +3258,15 @@ class MainWindow(InspectorMixin, QMainWindow):
         # the loaded image path) can be pending, and a crash-free close is the
         # last chance to persist them.
         self._save_config()
-        try:
-            cache_dir = os.path.join(paths.PROJECT_ROOT, "cache")
-            if os.path.exists(cache_dir):
-                shutil.rmtree(cache_dir)
-        except Exception as exc:  # noqa: BLE001
-            log.info(f"Could not clean cache: {exc}")
+        # A language change restarts the app; keep the cached stroke maps so
+        # the restart does not throw away a plan the user just made.
+        if not self._restarting:
+            try:
+                cache_dir = os.path.join(paths.PROJECT_ROOT, "cache")
+                if os.path.exists(cache_dir):
+                    shutil.rmtree(cache_dir)
+            except Exception as exc:  # noqa: BLE001
+                log.info(f"Could not clean cache: {exc}")
         event.accept()
 
 
@@ -2966,6 +3289,11 @@ def run(bot: Bot) -> int:
 
     app = QApplication.instance() or QApplication([])
     app.setApplicationName("Pyaint")
+    # Resolve the catalogue and Qt's own strings before the window is built, so
+    # the very first paint is already in the saved language.
+    language = resolve_language(pyaint_config.load_config(paths.CONFIG_PATH))
+    i18n.set_language(language)
+    _install_qt_translations(app, language)
     from pyaint.ui import theme
 
     theme.apply(app, theme.resolve_tokens("auto"))

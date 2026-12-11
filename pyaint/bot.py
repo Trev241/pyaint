@@ -22,6 +22,7 @@ class Bot(CacheMixin):
     LAYERED = planner.LAYERED
     OUTLINE = planner.OUTLINE
     SKETCH = planner.SKETCH
+    OUTLINE_FILL = planner.OUTLINE_FILL
     EDGE_CANNY = planner.EDGE_CANNY
     EDGE_EDGEDRAWING = planner.EDGE_EDGEDRAWING
 
@@ -38,6 +39,9 @@ class Bot(CacheMixin):
         self.settings = [0.1, 12, 0.5]  # [delay, pixel_size, jump_delay]
         self.drawing = False  # Flag to indicate if currently drawing
         self.skip_first_color = False  # Skip first color when drawing
+        self.draw_mode = planner.LAYERED  # Last mode planned, used by draw()
+        # Precision of the contour-fill segmentation (0 = clean, 100 = detailed).
+        self.fill_precision = planner.FILL_PRECISION_DEFAULT
         self.jump_threshold = (
             5  # Pixel distance threshold for jump detection (default 5)
         )
@@ -146,6 +150,14 @@ class Bot(CacheMixin):
     @property
     def color_button_okay(self):
         return self.profile["Color Button Okay"]
+
+    @property
+    def paint_bucket(self):
+        return self.profile["Paint Bucket"]
+
+    @property
+    def pencil(self):
+        return self.profile["Pencil"]
 
     @property
     def mspaint_mode(self):
@@ -295,6 +307,7 @@ class Bot(CacheMixin):
             raise NoCanvasError(
                 "Bot could not continue because canvas is not initialized"
             )
+        self.draw_mode = mode
         return planner.plan_image(
             image,
             canvas,
@@ -327,6 +340,7 @@ class Bot(CacheMixin):
             self.canny_aperture,
             self.canny_l2,
             self.canny_color_edges,
+            self.fill_precision,
         )
 
     def draw(self, cmap):
@@ -365,9 +379,16 @@ class Bot(CacheMixin):
         estimated_str = self._format_time(self.estimated_time_seconds)
         log.info(f"Estimated drawing time: {estimated_str}")
 
+        # Contour fill switches tools only when the line type changes.
+        active_tool = None
         for color_idx, (c, lines) in enumerate(cmap.items()):
-            # Skip the first color if skip_first_color is enabled
-            if color_idx == 0 and self.skip_first_color:
+            # Skip the first color if skip_first_color is enabled. In contour
+            # fill the first key is the contour pass, so it must never be skipped.
+            if (
+                color_idx == 0
+                and self.skip_first_color
+                and self.draw_mode != Bot.OUTLINE_FILL
+            ):
                 log.info(f"[Skip First Color] Skipping first color: {c}")
                 continue
 
@@ -388,8 +409,10 @@ class Bot(CacheMixin):
             log.info(f"Switching to color {c} - {num_strokes} cached coordinate points")
 
             # If New Layer is enabled, click the new-layer button with modifiers.
-            # Skip on first color when skip_first_color is enabled.
-            if not (color_idx == 0 and self.skip_first_color):
+            # Contour fill needs every mark on the same layer, so it skips this.
+            if not (color_idx == 0 and self.skip_first_color) and (
+                self.draw_mode != Bot.OUTLINE_FILL
+            ):
                 self.painter.new_layer()
 
             # If Color Button Mode is enabled, click the color button with modifiers before palette selection
@@ -404,6 +427,13 @@ class Bot(CacheMixin):
             # Let the app finish the palette/dialog transition before the first
             # stroke, otherwise it can be read as a double-click/focus click.
             time.sleep(self.color_settle)
+
+            # Paint consumes the first canvas click after a palette swatch:
+            # the colour changes, but that click is not delivered to the
+            # canvas. The next click lands, so the first fill of each colour
+            # is sent twice. Repeating it is safe: if the first click already
+            # filled the region, the second is a no-op.
+            prime_fill = self.draw_mode == Bot.OUTLINE_FILL
 
             for line_idx, line in enumerate(lines):
                 # Skip lines already drawn if resuming
@@ -494,19 +524,36 @@ class Bot(CacheMixin):
                 # continuous, paced drag; legacy mode replays a single run.
                 # Multi-point polylines can only be drawn as a path.
                 end_pos = line[-1]
-                prime = first_stroke and self.prime_first_stroke
-                if self.human_strokes or len(line) > 2:
-                    self.painter.execute_path(
-                        line,
-                        self.stroke_speed,
-                        self.frame_interval,
-                        prime=prime,
-                    )
+                fill_now = self.draw_mode == Bot.OUTLINE_FILL and len(line) == 1
+                if self.draw_mode == Bot.OUTLINE_FILL:
+                    needed_tool = "bucket" if fill_now else "pencil"
+                    if needed_tool != active_tool:
+                        if needed_tool == "bucket":
+                            self.painter.paint_bucket()
+                        else:
+                            self.painter.pencil()
+                        active_tool = needed_tool
+                if fill_now:
+                    self.painter.fill(line[0])
+                    if prime_fill:
+                        # The first canvas click after the swatch is swallowed
+                        # by Paint; this one lands.
+                        self.painter.fill(line[0])
+                        prime_fill = False
                 else:
-                    self.painter.execute_stroke(
-                        start_pos, end_pos, self.settings[Bot.DELAY]
-                    )
-                first_stroke = False
+                    prime = first_stroke and self.prime_first_stroke
+                    if self.human_strokes or len(line) > 2:
+                        self.painter.execute_path(
+                            line,
+                            self.stroke_speed,
+                            self.frame_interval,
+                            prime=prime,
+                        )
+                    else:
+                        self.painter.execute_stroke(
+                            start_pos, end_pos, self.settings[Bot.DELAY]
+                        )
+                    first_stroke = False
 
                 # Check for pause after completing the stroke
                 if self.paused or self.terminate:
@@ -615,8 +662,19 @@ class Bot(CacheMixin):
                     return "terminated"
 
                 # Draw the line (simplified, no segmentation for test draw)
-                start_pos, end_pos = line
-                self.painter.execute_test_stroke(start_pos, end_pos)
+                if len(line) == 1:
+                    # Test draw calibrates lines; bucket points are not lines.
+                    log.info("Skipping bucket point in test draw")
+                    continue
+                if len(line) > 2:
+                    # Test draw is a quick calibration pass: a chained run at the
+                    # normal speed would hold the button for seconds per line.
+                    self.painter.execute_path(
+                        line, 6000.0, self.frame_interval
+                    )
+                else:
+                    start_pos, end_pos = line
+                    self.painter.execute_test_stroke(start_pos, end_pos)
 
         # Show time comparison for test draw
         actual_time = time.time() - self.start_time
@@ -689,6 +747,7 @@ class Bot(CacheMixin):
             raise NoCanvasError(
                 "Bot could not continue because canvas is not initialized"
             )
+        self.draw_mode = mode
         return planner.plan_region_image(
             image,
             region,
@@ -723,6 +782,7 @@ class Bot(CacheMixin):
             self.canny_aperture,
             self.canny_l2,
             self.canny_color_edges,
+            self.fill_precision,
         )
 
     def simple_test_draw(self):

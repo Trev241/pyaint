@@ -82,8 +82,9 @@ class CacheMixin:
             f"{sketch_join_turn}_{sketch_min_stroke}_{sketch_epsilon}_"
             f"{sketch_hue_merge}_{sketch_hue_threshold}_{sketch_gradient_keep}_"
             f"{canny_low}_{canny_high}_{canny_auto}_{canny_aperture}_{canny_l2}_"
-            f"{canny_color_edges}_"
+            f"{canny_color_edges}_{getattr(self, 'fill_precision', 0)}_"
             f"{planner.OUTLINE_PIPELINE_VERSION}_{planner.SKETCH_PIPELINE_VERSION}_"
+            f"{planner.ROWS_PIPELINE_VERSION}_{planner.FILL_PIPELINE_VERSION}_"
             f"{planner.CANVAS_PADDING}"
         )
         settings_hash = hashlib.md5(settings_str.encode()).hexdigest()[:8]

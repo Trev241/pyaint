@@ -112,3 +112,38 @@ def delete_preview(path) -> None:
         os.remove(resolved)
     except Exception:
         pass
+
+
+def palette_raw_path(target: str = "") -> str:
+    """Unannotated crop of the palette box, kept so the grid can be re-sampled."""
+    safe = "palette_raw"
+    if target:
+        safe = f"{target}_{safe}"
+    return os.path.join(paths.PROJECT_ROOT, "previews", f"{safe}.png")
+
+
+def save_palette_raw(image, box, target: str = "") -> Optional[str]:
+    """Crop ``box`` from ``image``, save it, return its app-root-relative path."""
+    try:
+        x1, y1, x2, y2 = (int(v) for v in box)
+        crop = image.crop((x1, y1, x2, y2)).convert("RGB")
+        filepath = palette_raw_path(target)
+        os.makedirs(os.path.dirname(filepath), exist_ok=True)
+        crop.save(filepath)
+        return os.path.relpath(filepath, paths.PROJECT_ROOT)
+    except Exception as exc:  # noqa: BLE001
+        log.info(f"[Preview] could not save the raw palette crop: {exc}")
+        return None
+
+
+def load_palette_raw(path) -> Optional[Image.Image]:
+    """Load a stored raw crop; ``None`` when missing or unreadable."""
+    resolved = resolve_preview(path)
+    if resolved is None:
+        return None
+    try:
+        with Image.open(resolved) as raw:
+            return raw.convert("RGB")
+    except Exception as exc:  # noqa: BLE001
+        log.info(f"[Preview] could not load the raw palette crop: {exc}")
+        return None

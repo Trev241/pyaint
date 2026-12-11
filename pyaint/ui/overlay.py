@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from pyaint import utils
+from pyaint.i18n import tr
 
 
 def _format_eta(seconds: float) -> str:
@@ -66,7 +67,7 @@ class ProgressOverlay(QWidget):
         layout.setContentsMargins(16, 10, 16, 10)
         layout.setSpacing(6)
 
-        self._label = QLabel("Preparing…")
+        self._label = QLabel(tr("Preparing…"))
         self._label.setObjectName("OverlayText")
         layout.addWidget(self._label)
 
@@ -77,7 +78,7 @@ class ProgressOverlay(QWidget):
         self._bar.setFixedHeight(6)
         layout.addWidget(self._bar)
 
-        self._hint = QLabel("ESC stop")
+        self._hint = QLabel(tr("ESC stop"))
         self._hint.setObjectName("OverlayHint")
         layout.addWidget(self._hint)
 
@@ -100,9 +101,13 @@ class ProgressOverlay(QWidget):
 
     def _update_hint(self) -> None:
         if self._paused:
-            self._hint.setText(f"PAUSED — {self._pause_key} resume · ESC stop")
+            self._hint.setText(
+                tr("PAUSED — {key} resume · ESC stop", key=self._pause_key)
+            )
         else:
-            self._hint.setText(f"ESC stop · {self._pause_key} pause/resume")
+            self._hint.setText(
+                tr("ESC stop · {key} pause/resume", key=self._pause_key)
+            )
 
     def show_message(self, text: str) -> None:
         """Update the headline text without touching the progress bar.
@@ -122,7 +127,7 @@ class ProgressOverlay(QWidget):
         self._card.style().polish(self._card)
         self._bar.setValue(0)
         self._label.setText(text)
-        self._hint.setText("Reopening Pyaint")
+        self._hint.setText(tr("Reopening Pyaint"))
         self._reposition()
         self.show()
         self.raise_()
@@ -131,7 +136,12 @@ class ProgressOverlay(QWidget):
         if total > 0:
             self._bar.setValue(int(100 * completed / total))
             self._label.setText(
-                f"Drawing {completed}/{total} strokes — ETA {_format_eta(eta_seconds)}"
+                tr(
+                    "Drawing {completed}/{total} strokes — ETA {eta}",
+                    completed=completed,
+                    total=total,
+                    eta=_format_eta(eta_seconds),
+                )
             )
         else:
             self._bar.setValue(0)
@@ -195,7 +205,7 @@ class DetectionOverlay(QWidget):
         card.setContentsMargins(16, 12, 16, 12)
         card.setSpacing(8)
 
-        title = QLabel("Review detected regions")
+        title = QLabel(tr("Review detected regions"))
         title.setObjectName("DetectionTitle")
         card.addWidget(title)
 
@@ -206,14 +216,14 @@ class DetectionOverlay(QWidget):
 
         buttons = QHBoxLayout()
         buttons.setSpacing(8)
-        self._confirm_btn = QPushButton("Use these regions")
+        self._confirm_btn = QPushButton(tr("Use these regions"))
         self._confirm_btn.setObjectName("Primary")
         self._confirm_btn.clicked.connect(self.confirmed.emit)
-        self._retry_btn = QPushButton("Try again")
+        self._retry_btn = QPushButton(tr("Try again"))
         self._retry_btn.clicked.connect(self.retry_requested.emit)
-        self._teach_btn = QPushButton("Pick the regions")
+        self._teach_btn = QPushButton(tr("Pick the regions"))
         self._teach_btn.clicked.connect(self.teach_requested.emit)
-        self._dismiss_btn = QPushButton("Not now")
+        self._dismiss_btn = QPushButton(tr("Not now"))
         self._dismiss_btn.clicked.connect(self.dismissed.emit)
         for button in (self._confirm_btn, self._retry_btn, self._teach_btn, self._dismiss_btn):
             buttons.addWidget(button)
@@ -251,7 +261,7 @@ class DetectionOverlay(QWidget):
         if canvas:
             x, y, w, h = canvas
             self._regions.append(
-                (QRectF(x * sx, y * sy, w * sx, h * sy), "Canvas", CANVAS_OUTLINE)
+                (QRectF(x * sx, y * sy, w * sx, h * sy), tr("Canvas"), CANVAS_OUTLINE)
             )
 
         palette = getattr(detection, "palette", None)
@@ -259,7 +269,11 @@ class DetectionOverlay(QWidget):
             x, y, w, h = palette
             rows = getattr(detection, "palette_rows", None)
             cols = getattr(detection, "palette_cols", None)
-            label = f"Palette {rows}×{cols}" if rows and cols else "Palette"
+            label = (
+                tr("Palette {rows}×{cols}", rows=rows, cols=cols)
+                if rows and cols
+                else tr("Palette")
+            )
             self._regions.append(
                 (QRectF(x * sx, y * sy, w * sx, h * sy), label, PALETTE_OUTLINE)
             )

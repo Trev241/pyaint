@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Dict, Tuple
 
+import numpy as np
 from PIL import Image, ImageDraw
 
 from pyaint import planner
@@ -100,6 +101,72 @@ def _content_box(cmap, canvas, margin: int = 2):
     return left, top, right, bottom
 
 
+def _label_image(palette_labels, colours):
+    """RGB preview of a palette label map; label 0 stays white."""
+    lookup = np.zeros((len(colours) + 1, 3), dtype=np.uint8)
+    lookup[0] = (255, 255, 255)
+    if colours:
+        lookup[1:] = np.array(colours, dtype=np.uint8)
+    return Image.fromarray(lookup[palette_labels], "RGB")
+
+
+def _render_fill_preview(image, canvas, step, palette, flags, plan_kwargs):
+    """Contour-fill preview: palette regions plus the black contours on top."""
+    x, y, w, h = (int(v) for v in canvas)
+    w, h = max(1, w), max(1, h)
+    source, (tw, th), ox, oy = planner.fit_to_canvas(image, canvas, step)
+    layers = planner.plan_fill_layers(
+        source,
+        ox,
+        oy,
+        step,
+        (tw, th),
+        palette,
+        flags,
+        plan_kwargs.get("fill_precision", planner.FILL_PRECISION_DEFAULT),
+    )
+    if layers is None:
+        return Image.new("RGB", (w, h), (255, 255, 255)), "0 fills"
+    cmap, labels, colours, _factor, _factor_y = layers
+
+    frame = Image.new("RGB", (w, h), (255, 255, 255))
+    frame.paste(
+        _label_image(labels, colours).resize(
+            (tw * step, th * step), Image.NEAREST
+        ),
+        (ox - x, oy - y),
+    )
+    draw = ImageDraw.Draw(frame)
+    for stroke in cmap.get(planner.OUTLINE_COLOUR, []):
+        points = [(int(px) - x, int(py) - y) for px, py in stroke]
+        if len(points) >= 2:
+            draw.line(points, fill=(0, 0, 0), width=1, joint="curve")
+
+    fill_points = [
+        stroke[0]
+        for strokes in cmap.values()
+        for stroke in strokes
+        if len(stroke) == 1
+    ]
+    for px, py in fill_points:
+        cx = int(px) - x
+        cy = int(py) - y
+        draw.line([(cx - 2, cy), (cx + 2, cy)], fill=(255, 0, 255), width=1)
+        draw.line([(cx, cy - 2), (cx, cy + 2)], fill=(255, 0, 255), width=1)
+    fills = len(fill_points)
+    contours = len(cmap.get(planner.OUTLINE_COLOUR, []))
+    left = max(0, ox - x)
+    top = max(0, oy - y)
+    right = min(w, ox - x + tw * step)
+    bottom = min(h, oy - y + th * step)
+    if right > left and bottom > top:
+        frame = frame.crop((left, top, right, bottom))
+    meta = f"{fills} fills, {contours} contours"
+    if fills > 300:
+        meta += " — lower Precision"
+    return frame, meta
+
+
 def preview(image, canvas, step: int, palette, metric, flags: int, mode: str,
             plan_kwargs: Dict) -> Tuple[Image.Image, str]:
     """Plan + render one preview frame. Returns ``(PIL.Image, meta_text)``.
@@ -109,6 +176,10 @@ def preview(image, canvas, step: int, palette, metric, flags: int, mode: str,
     carries no baked-in canvas whitespace and Compare shows matching framing.
     """
     x, y, w, h = (int(v) for v in canvas)
+    if mode == planner.OUTLINE_FILL:
+        return _render_fill_preview(
+            image, canvas, step, palette, flags, plan_kwargs
+        )
     if mode in LINE_MODES:
         cmap = planner.plan_image(
             image, canvas, step, palette, metric, flags, mode, **plan_kwargs

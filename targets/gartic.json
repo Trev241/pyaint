@@ -1,0 +1,64 @@
+{
+  "id": "gartic",
+  "name": "Gartic.io",
+  "description": "Gartic.io browser canvas with its 3x6 colour palette.",
+  "extends": "browser-base",
+  "tools": ["Palette", "Canvas", "Paint Bucket", "Pencil"],
+  "supports_layers": false,
+  "supports_mspaint_mode": false,
+  "drawing_settings": {
+    "delay": 0.05,
+    "pixel_size": 8,
+    "jump_delay": 0.5,
+    "jump_threshold": 5
+  },
+  "drawing_options": {
+    "ignore_white_pixels": true,
+    "ignore_transparent_pixels": true
+  },
+  "detection": {
+    "canvas": [
+      {
+        "type": "white_rect",
+        "aspect": 1.72,
+        "aspect_tolerance": 0.2,
+        "min_fraction": 0.05,
+        "max_fraction": 0.6
+      },
+      {
+        "type": "center_rect",
+        "tolerance": 20
+      }
+    ],
+    "palette": {
+      "type": "color_signature",
+      "region": [480, 450, 230, 400],
+      "colors": [
+        [0, 0, 0],
+        [102, 102, 102],
+        [0, 23, 246],
+        [255, 255, 255],
+        [170, 170, 170],
+        [38, 201, 255],
+        [0, 141, 38],
+        [169, 35, 12],
+        [150, 65, 18],
+        [0, 255, 77],
+        [255, 0, 19],
+        [255, 120, 41],
+        [176, 112, 28],
+        [153, 0, 78],
+        [147, 104, 103],
+        [255, 201, 38],
+        [255, 0, 143],
+        [254, 175, 168]
+      ],
+      "tolerance": 35,
+      "gap": 6,
+      "min_colors": 8,
+      "rows": 6,
+      "cols": 3
+    }
+  },
+  "notes": "Use fullscreen for stable tool positions. Teach Pencil and Paint Bucket after Find the canvas; the tool panel moves between the windowed and fullscreen layouts."
+}
